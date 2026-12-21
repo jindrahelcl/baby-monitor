@@ -1,0 +1,51 @@
+#!/bin/sh
+# Run as the normal login user from a reviewed checkout.
+set -eu
+cd "$(dirname "$0")/.."
+if [ "$(id -u)" -eq 0 ]; then
+    echo "Run without sudo. Only the installation steps use sudo." >&2
+    exit 1
+fi
+python3 -c 'import sys; assert sys.version_info >= (3, 10), "Python 3.10+ required"'
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+python3 -m venv "$stage/venv"
+"$stage/venv/bin/python" -m pip install -r server/requirements.txt
+"$stage/venv/bin/python" -m pip check
+(cd server && "$stage/venv/bin/python" -m unittest discover -s tests)
+
+root=/opt/baby-monitor
+if ! getent passwd baby-monitor >/dev/null; then
+    sudo adduser --system --group --no-create-home --home /nonexistent baby-monitor
+fi
+sudo install -d -o root -g root -m 755 "$root"
+# Install a fresh runtime, keeping the previous one until the health check succeeds.
+release=$(sudo mktemp -d "$root/runtime.XXXXXXXX")
+sudo cp -a --no-preserve=ownership "$stage/venv/." "$release/"
+sudo install -m 644 server/identity.py server/standby.py "$release/"
+sudo chmod -R a+rX "$release"
+sudo install -m 644 deploy/baby-monitor.service /etc/systemd/system/baby-monitor.service
+previous=$(readlink "$root/venv" || true)
+sudo ln -sfnT "$release" "$root/venv"
+sudo systemctl daemon-reload
+sudo systemctl enable baby-monitor.service
+healthy() {
+    sudo systemctl restart baby-monitor.service || return 1
+    for attempt in 1 2 3 4 5; do
+        sleep 1
+        if systemctl is-active --quiet baby-monitor.service &&
+            curl --noproxy '*' -fsS --max-time 2 http://127.0.0.1:8765/healthz 2>/dev/null | grep -q '"ok":true'; then
+            return 0
+        fi
+    done
+    return 1
+}
+if ! healthy; then
+    if [ -n "$previous" ]; then
+        sudo ln -sfnT "$previous" "$root/venv"
+        sudo systemctl restart baby-monitor.service
+    fi
+    echo 'Check sudo journalctl -u baby-monitor.service -n 30' >&2
+    exit 1
+fi
+echo 'Local standby service ready. nginx and DNS were left unchanged.'

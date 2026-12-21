@@ -1,0 +1,28 @@
+[Unit]
+Description=Baby Monitor standby relay
+After=network.target
+
+[Service]
+Type=simple
+User=baby-monitor
+Group=baby-monitor
+StateDirectory=baby-monitor
+StateDirectoryMode=0700
+WorkingDirectory=/opt/baby-monitor/venv
+ExecStart=/opt/baby-monitor/venv/bin/python -B -m uvicorn standby:create_app --factory --host 127.0.0.1 --port 8765 --workers 1 --ws websockets-sansio --ws-max-size 2048 --ws-per-message-deflate false --ws-ping-interval 20 --ws-ping-timeout 20 --no-access-log --no-server-header --no-proxy-headers
+Restart=on-failure
+RestartSec=3
+UMask=0077
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+PrivateDevices=yes
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_INET
+CapabilityBoundingSet=
+RestrictSUIDSGID=yes
+
+[Install]
+WantedBy=multi-user.target

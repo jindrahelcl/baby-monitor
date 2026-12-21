@@ -1,0 +1,171 @@
+"""Integration checks with synthetic identities, temporary storage and real loopback sockets."""
+import asyncio
+import json
+from pathlib import Path
+import socket
+import sqlite3
+import tempfile
+import unittest
+from contextlib import closing
+from unittest.mock import patch
+
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+import uvicorn
+from websockets.asyncio.client import connect
+from websockets.exceptions import ConnectionClosed, InvalidStatus
+
+from identity import Registry, encode, nonce
+from standby import create_app
+
+
+class Phone:
+    def __init__(self):
+        self.private = ec.generate_private_key(ec.SECP256R1())
+        self.key = encode(self.private.public_key().public_bytes(
+            serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo))
+
+    def sign(self, *fields):
+        return encode(self.private.sign("|".join(("BM1", *fields)).encode(), ec.ECDSA(hashes.SHA256())))
+
+    def auth(self, role, nonce, ticket=""):
+        return dict(role=role, key=self.key, ticket=ticket,
+                    signature=self.sign("auth", role, nonce, ticket))
+
+
+async def send(ws, kind, **data):
+    await ws.send(json.dumps(dict(type=kind, **data)))
+
+
+async def read(ws, kind):
+    obj = json.loads(await asyncio.wait_for(ws.recv(), 3))
+    assert obj["type"] == kind, obj["type"]
+    return obj
+
+
+class Tests(unittest.IsolatedAsyncioTestCase):
+    async def asyncSetUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.path = Path(temp.name) / "devices.sqlite3"
+        self.db = Registry(self.path)
+        self.owner, self.sub = Phone(), Phone()
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        self.url = f"ws://127.0.0.1:{sock.getsockname()[1]}/v1/standby"
+        config = uvicorn.Config(create_app(self.path), ws="websockets-sansio", ws_max_size=2048,
+                                log_level="error", lifespan="off")
+        self.server = uvicorn.Server(config)
+        self.task = asyncio.create_task(self.server.serve(sockets=[sock]))
+        while not self.server.started:
+            if self.task.done():
+                return await self.task
+            await asyncio.sleep(.01)
+        self.sockets = []
+
+    async def asyncTearDown(self):
+        await asyncio.gather(*(s.close() for s in self.sockets))
+        self.server.should_exit = True
+        await asyncio.wait_for(self.task, 5)
+
+    async def open(self):
+        ws = await connect(self.url, proxy=None)
+        self.sockets.append(ws)
+        return ws, (await read(ws, "challenge"))["nonce"]
+
+    async def login(self, phone, role="subscriber", ticket=""):
+        ws, challenge = await self.open()
+        await send(ws, "auth", **phone.auth(role, challenge, ticket))
+        return ws
+
+    async def denied(self, ws):
+        with self.assertRaises(ConnectionClosed):
+            await asyncio.wait_for(ws.recv(), 2)
+
+    async def ready(self):
+        mon = await self.login(self.owner, "monitor", self.db.issue())
+        self.session = (await read(mon, "ready"))["session"]
+        return mon
+
+    async def pair(self):
+        mon = await self.ready()
+        await send(mon, "invite")
+        ticket = (await read(mon, "invite"))["ticket"]
+        sub = await self.login(self.sub, ticket=ticket)
+        await read(sub, "waiting")
+        self.assertEqual((await read(mon, "candidate"))["key"], self.sub.key)
+        await self.denied(await self.login(Phone(), ticket=ticket))
+        await send(mon, "approve", key=self.sub.key)
+        self.assertEqual((await read(sub, "joined"))["key"], self.owner.key)
+        await read(mon, "joined")
+        return mon, sub
+
+    async def test_no_anonymous_or_remote_start(self):
+        await self.denied(await self.login(Phone(), "monitor"))
+        await self.denied(await self.login(self.sub))
+        await self.ready()
+        await self.denied(await self.login(Phone()))
+        await self.denied(await self.login(Phone(), "monitor"))
+        with self.assertRaises(ValueError):
+            self.db.issue()
+
+    async def test_expired_ticket_and_replay(self):
+        ticket = self.db.issue()
+        with closing(sqlite3.connect(self.path)) as db, db:
+            db.execute("UPDATE devices SET expires=0")
+        await self.denied(await self.login(self.owner, "monitor", ticket))
+        ws, previous = await self.open()
+        await ws.close()
+        ws, _ = await self.open()
+        await send(ws, "auth", **self.owner.auth("monitor", previous, self.db.issue()))
+        await self.denied(ws)
+
+    async def test_expired_qr(self):
+        mon = await self.ready()
+        with patch("standby.time", **{"monotonic.return_value": 0}):
+            await send(mon, "invite")
+            ticket = (await read(mon, "invite"))["ticket"]
+        await self.denied(await self.login(self.sub, ticket=ticket))
+
+    async def test_probe_revoke_and_persistence(self):
+        mon, sub = await self.pair()
+        n = nonce()
+        await send(sub, "probe", nonce=n, signature=self.sub.sign("probe", self.session, n))
+        self.assertEqual((await read(mon, "probe"))["nonce"], n)
+        await send(mon, "reply", nonce=n, signature=self.owner.sign("reply", self.session, n))
+        self.assertEqual((await read(sub, "reply"))["nonce"], n)
+        self.assertEqual(Registry(self.path).authenticate_owner(self.owner.key, ""), self.sub.key)
+        await send(mon, "revoke")
+        await read(sub, "revoked")
+        await self.denied(sub)
+        await read(mon, "revoked")
+        self.assertIsNone(self.db.authenticate_owner(self.owner.key, ""))
+        await self.denied(await self.login(self.sub))
+
+    async def test_stop_rejoin_and_reject_stale_session(self):
+        mon, sub = await self.pair()
+        await send(mon, "stop")
+        await read(sub, "ended")
+        await self.denied(await self.login(self.sub))
+        new = await self.login(self.owner, "monitor")
+        self.assertNotEqual((await read(new, "ready"))["session"], self.session)
+        sub = await self.login(self.sub)
+        await read(sub, "joined")
+        n = nonce()
+        await send(sub, "probe", nonce=n, signature=self.sub.sign("probe", self.session, n))
+        await self.denied(sub)
+
+    async def test_guest_cannot_send_controls(self):
+        mon = await self.ready()
+        await send(mon, "invite")
+        sub = await self.login(self.sub, ticket=(await read(mon, "invite"))["ticket"])
+        await read(sub, "waiting")
+        await send(sub, "approve", key=self.sub.key)
+        await self.denied(sub)
+        self.assertIsNone(self.db.authenticate_owner(self.owner.key, ""))
+
+    async def test_refuse_browser_origins_and_query_parameters(self):
+        with self.assertRaises(InvalidStatus):
+            await connect(self.url, origin="https://monitor.example.com", proxy=None)
+        with self.assertRaises(InvalidStatus):
+            await connect(self.url + "?token=bad", proxy=None)

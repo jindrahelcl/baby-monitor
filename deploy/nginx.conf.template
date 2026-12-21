@@ -1,0 +1,31 @@
+# Render this template for a dedicated site inside nginx's http context.
+limit_req_zone $binary_remote_addr zone=bm_handshakes:1m rate=2r/s;
+limit_conn_zone $binary_remote_addr zone=bm_peers:1m;
+
+server {
+    listen 443 ssl;
+    server_name monitor.example.com;
+    ssl_certificate /etc/letsencrypt/live/monitor.example.com/fullchain.pem;
+    ssl_certificate_key /etc/letsencrypt/live/monitor.example.com/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    access_log off;
+    server_tokens off;
+    add_header Cache-Control "no-store" always;
+
+    location = /healthz {
+        proxy_pass http://127.0.0.1:8765;
+    }
+
+    location = /v1/standby {
+        limit_req zone=bm_handshakes burst=8 nodelay;
+        limit_conn bm_peers 8;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade $http_upgrade;
+        proxy_set_header Connection "upgrade";
+        proxy_pass http://127.0.0.1:8765;
+        proxy_read_timeout 75s;
+        proxy_send_timeout 15s;
+    }
+
+    location / { return 404; }
+}

@@ -29,3 +29,9 @@ signing.properties
 build/
 *.apk
 *.aab
+
+# Python and private service state
+.venv/
+__pycache__/
+*.pyc
+*.sqlite3*
