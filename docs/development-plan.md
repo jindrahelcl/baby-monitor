@@ -1,0 +1,80 @@
+# Baby Monitor
+
+Personal use · Planning draft · 21 December 2026
+
+Use a spare Android phone in the bedroom. Listen or watch from an Android phone and, optionally, a laptop at the same time. The bedroom may have poor Wi-Fi and be out of hotspot range. Assume the spare phone has mobile data. An internet connection is required for the first version.
+
+## What a session looks like
+
+1. **Start in the bedroom.** Open the Android app, select Monitor and tap Start. Prompt the user to enable Do Not Disturb (DND) and check exceptions such as alarms and calls. The monitor app itself makes no sound or vibration.
+2. **Lock the screen.** Keep detecting sound while locked, unplugged or reconnecting. Show a persistent status notification and offer a black, minimal display when unlocked. Show connected devices and which streams each is receiving.
+3. **Join from a trusted device.** Each subscriber chooses listening, video and alerts independently. Rejoining an active session requires no further action in the bedroom.
+4. **Stop in the bedroom.** Close all streams, release the microphone and camera, discard buffered audio and invalidate the session. A deliberate stop should appear as such to connected subscribers. If they cannot confirm a stop, treat the loss as unexpected.
+
+**Only someone at the monitor can start a session.** Pairing, a remote request, a phone reboot or a stale reconnect must never start capture. A network interruption leaves the locally started session running. Reconnect to that same session and restore the subscriber's previous choices.
+
+## Sound and video
+
+During a session the monitor processes microphone input locally. Audio and video travel only on demand. A sound event can request audio on behalf of a subscriber who chose sound-activated listening.
+
+| Subscriber choice | What the monitor sends to that subscriber |
+| --- | --- |
+| Standby | Status and health updates |
+| Notifications only | Status and sound events |
+| Sound-activated listening | Audio from five seconds before the trigger through the configured period of silence |
+| Listen continuously | Live audio until listening stops |
+| Watch | Live video on demand, independent of the audio choice |
+
+Keep the five-second audio buffer in RAM only. No snapshots, saved recordings or remote flashlight. Avoid replaying overlapping audio on repeated triggers. Stop sending each stream as soon as its subscriber no longer requests it.
+
+**Shared detector settings.** Trusted subscribers can change the fixed volume threshold, minimum sound duration and silence timeout. Show a live level meter and draggable threshold while adjusting settings. Send level readings without streaming audio. Confirm the applied values from the monitor and show changes on both clients. No sound classification or automatic calibration needed.
+
+**Video.** Reduce video quality before sacrificing audio on a weak connection. Prioritize fullscreen, picture-in-picture and viewer-side zoom. Remote camera switching, exposure, resolution and frame rate controls depend on hardware testing.
+
+## Alerts and recovery
+
+The Android subscriber is the primary alarm device. The browser is a complementary viewer. A sleeping laptop or suspended tab must not be required for phone alerts to work.
+
+| Condition | Proposed initial behaviour |
+| --- | --- |
+| Healthy session | Monitor sends a heartbeat every 2 seconds, even in standby |
+| No fresh heartbeat for 5 seconds | Show a connection warning |
+| No fresh heartbeat for 15 seconds | Repeat audible alarm and vibration until acknowledged or recovered |
+| Connection returns | Verify session identity and capture health before clearing the warning |
+| Microphone silenced or detector stalled | Report a monitoring failure even if networking works |
+| Camera fails during viewing | Warn the viewer and keep working audio available |
+
+Measure time since the last fresh monitor update on the subscriber. A Pi response alone cannot establish that the phone is still listening. Check microphone capture progress, Android silencing signals where available and detector progress. Quiet samples alone do not indicate failure. Keep retrying after acknowledgement and keep the failure visible.
+
+Make the loss delay and sound/vibration preferences configurable. Offer alerts for sound, disconnection, recovery, low monitor battery, charger removal and capture failure. No separate overheating alarm.
+
+**Subscriber bedtime setup.** Guide the user through allowing alerts in Bedtime and DND modes. Provide a test alarm using the real alarm path. Check alarm volume and current interruption settings at startup and during monitoring. Warn when sound may be suppressed or settings cannot be verified. Test an automatic Bedtime transition with the screen locked. Do not rely on being able to read future schedules or on a warning being audible once DND is active.
+
+## Proposed architecture and trust
+
+- **Android** — one privately installed Kotlin/Compose APK with both roles. Start the required foreground service while the app is visible. Test opening and releasing the camera on demand after locking the monitor.
+- **Laptop** — a browser subscriber served over HTTPS by nginx on the existing public Raspberry Pi. Follow the [pico-sequencer deployment pattern](https://github.com/jindrahelcl/pico-sequencer/blob/remote-control/docs/remote-control-plan.md).
+- **Pi** — proposed FastAPI/WebSocket service for authenticated session setup and signalling. Use WebRTC for device-to-device media, with authenticated coturn relay fallback. Test both direct and relayed connections. No media storage on the Pi.
+- **Pairing** — no public accounts. Each installation has its own identity. The phone subscriber scans a temporary QR code shown by the monitor. For a laptop the monitor scans the browser's code. Require local approval, single-use pairing and individual revocation, including immediate disconnection.
+- **Security review** — before exposing the service, specify how paired devices authenticate session setup, WebRTC fingerprints, controls and status. Reject replayed or unauthorized requests. Keep pairing secrets out of logs. Review the browser separately because the Pi supplies its executable code. Compromise of that host could affect the viewer even with encrypted transport.
+
+## Milestones
+
+The order and timing values are proposals. Update status and record tested devices, Android versions, observations and remaining issues as work proceeds.
+
+| ID | Status | Demonstration required |
+| --- | --- | --- |
+| M0 | Planned | On the actual phones, lock the monitor, verify microphone progress, open and close the camera while locked, and test subscriber alarms across automatic Bedtime activation. |
+| M1 | Planned | Pair one Android subscriber. Demonstrate local start/stop, authenticated standby and revocation. Reject an unknown device, expired QR code and previous session. |
+| M2 | Planned | Listen on demand with screens locked. Switch Wi-Fi to mobile data, interrupt connectivity and silence the microphone independently. Verify warning, alarm, acknowledgement and recovery. |
+| M3 | Planned | Adjust detection remotely. Verify notifications without audio, five-second pre-roll, repeated triggers and return to silence. |
+| M4 | Planned | Add video and the laptop viewer. Run two subscribers with different modes. Stop one without disturbing the other. Verify no unwanted media in standby. |
+| M5 | Planned | Run overnight on the actual devices. Check lock, unplugging, incoming calls, automatic DND, Pi restart, relay fallback, network loss and phone reboot. Record missed alerts and recovery times. |
+
+**Deferred.** Push-to-talk, disabled by default, with speaker volume control and protection against triggering the detector during playback. Offline hotspot operation and metered-data accounting are outside the first version.
+
+## Implementation references
+
+- Android [foreground services](https://developer.android.com/develop/background-work/services/fgs/service-types), [microphone sharing](https://developer.android.com/media/platform/sharing-audio-input) and [power management](https://developer.android.com/training/monitoring-device-state/doze-standby)
+- Android [notification policy APIs](https://developer.android.com/reference/android/app/NotificationManager) and [Bedtime exceptions](https://support.google.com/android/answer/9069335?hl=en)
+- [WebRTC security architecture](https://www.rfc-editor.org/rfc/rfc8827.html) and [TURN relay setup](https://webrtc.org/getting-started/turn-server)
