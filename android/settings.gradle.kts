@@ -17,4 +17,4 @@ dependencyResolutionManagement {
     }
 }
 rootProject.name = "BabyMonitor"
-include(":diagnostics")
+include(":diagnostics", ":standby")

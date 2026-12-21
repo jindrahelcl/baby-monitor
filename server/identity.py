@@ -7,6 +7,7 @@ from pathlib import Path
 import re
 import secrets
 import sqlite3
+import sys
 import time
 from contextlib import closing
 
@@ -107,4 +108,4 @@ if __name__ == "__main__":
     qr = qrcode.QRCode(border=4)
     qr.add_data(f"BM1|monitor|{host}|{ticket}")
     print("Private setup QR. Scan on the monitor within five minutes and start standby.")
-    qr.print_ascii(invert=True)
+    qr.print_ascii(tty=sys.stdout.isatty(), invert=True)

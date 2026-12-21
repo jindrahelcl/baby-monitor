@@ -1,5 +1,6 @@
 """M1 standby only. Run a single worker. All authorization transitions precede I/O."""
 import asyncio
+from collections import deque
 import json
 import re
 import time
@@ -55,6 +56,7 @@ class Session:
         self.guest = None
         self.peer = None
         self.pending_probe = None
+        self.recent = deque(maxlen=256)
 
     async def cancel_invite(self):
         guest = self.guest
@@ -119,9 +121,10 @@ class Session:
         if field(msg, "type") != "probe":
             raise ValueError
         challenge, signature = field(msg, "nonce"), field(msg, "signature")
-        if not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge):
+        if challenge in self.recent or not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge):
             raise ValueError
         verify(self.trusted, signature, "probe", self.id, challenge)
+        self.recent.append(challenge)
         self.pending_probe = challenge
         await send(self.owner, "probe", nonce=challenge, signature=signature)
 

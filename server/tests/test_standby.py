@@ -155,6 +155,15 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await send(sub, "probe", nonce=n, signature=self.sub.sign("probe", self.session, n))
         await self.denied(sub)
 
+    async def test_duplicate_probe(self):
+        mon, sub = await self.pair()
+        n = nonce()
+        signature = self.sub.sign("probe", self.session, n)
+        await send(sub, "probe", nonce=n, signature=signature)
+        await read(mon, "probe")
+        await send(sub, "probe", nonce=n, signature=signature)
+        await self.denied(sub)
+
     async def test_guest_cannot_send_controls(self):
         mon = await self.ready()
         await send(mon, "invite")

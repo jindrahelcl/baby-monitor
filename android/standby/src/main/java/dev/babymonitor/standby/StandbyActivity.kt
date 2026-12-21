@@ -1,0 +1,248 @@
+package dev.babymonitor.standby
+
+import android.app.Activity
+import android.app.AlertDialog
+import android.content.Intent
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.os.Build
+import android.os.Bundle
+import android.view.Gravity
+import android.view.WindowInsets
+import android.view.WindowManager
+import android.widget.*
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
+import com.journeyapps.barcodescanner.CaptureActivity
+
+class PrivateScanner : CaptureActivity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        super.onCreate(savedInstanceState)
+    }
+}
+
+class StandbyActivity : Activity() {
+    private val mint = Color.rgb(165, 240, 204)
+    private val warm = Color.rgb(255, 211, 161)
+    private val grey = Color.rgb(190, 210, 216)
+    private val ink = Color.rgb(16, 29, 35)
+    private val panel = Color.rgb(28, 47, 55)
+    private lateinit var body: LinearLayout
+    private val store by lazy { Store(this) }
+    private var identity: Identity? = null
+    private var scan: Scan? = null
+    private var link: Link? = null
+    private var note = ""
+    private fun dp(x: Int) = (x * resources.displayMetrics.density + 0.5).toInt()
+    private fun tile(color: Int) = GradientDrawable().apply {
+        setColor(color)
+        cornerRadius = dp(18).toFloat()
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        body = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(24), dp(20), dp(24))
+        }
+        setContentView(ScrollView(this).apply {
+            addView(body)
+            if (Build.VERSION.SDK_INT >= 30) {
+                @Suppress("DEPRECATION")
+                if (Build.VERSION.SDK_INT < 35) window.setDecorFitsSystemWindows(false)
+                setOnApplyWindowInsetsListener { _, insets ->
+                    val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
+                    setPadding(bars.left, bars.top, bars.right, bars.bottom)
+                    insets
+                }
+            }
+        })
+        render()
+    }
+
+    private fun text(value: String, size: Int = 16, color: Int = grey, top: Int = 10) =
+        TextView(this).apply {
+            text = value
+            textSize = size.toFloat()
+            setTextColor(color)
+            if (size >= 20) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
+            setLineSpacing(dp(2).toFloat(), 1f)
+            body.addView(this, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(top) })
+        }
+
+    private fun action(title: String, primary: Boolean = true, fn: () -> Unit) {
+        body.addView(Button(this).apply {
+            text = title
+            isAllCaps = false
+            textSize = 16f
+            minHeight = dp(54)
+            setTextColor(if (primary) ink else Color.WHITE)
+            background = tile(if (primary) mint else panel)
+            stateListAnimator = null
+            setOnClickListener {
+                isEnabled = false
+                fn()
+                isEnabled = true
+            }
+        }, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(14) })
+    }
+
+    private fun render() {
+        if (isFinishing || isDestroyed) return
+        val live = link
+        val config = live?.config ?: scan?.config ?: store.read()
+        val monitor = config?.role == MONITOR
+        body.removeAllViews()
+        text("Monitor Standby", 25, Color.WHITE, 0).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            val icon = getDrawable(R.drawable.mark)!!
+            icon.setBounds(0, 0, dp(36), dp(36))
+            setCompoundDrawablesRelative(icon, null, null, null)
+            compoundDrawablePadding = dp(12)
+        }
+        text("Pairing test   ·   No audio, video or alerts", 14)
+        if (note.isNotEmpty()) text(note, 16, warm, 20)
+        if (config == null) {
+            text("Connect this phone", 23, mint, 28)
+            text("For the bedroom phone, scan the setup code in the Pi terminal. For the subscriber, scan the code on the bedroom phone.")
+            action("Scan QR code") { scanCode() }
+            text("The camera is used only to scan pairing codes. Check the server name before you connect.", 14)
+            return
+        }
+        text(if (monitor) "MONITOR" else "SUBSCRIBER", 13, mint, 26)
+        text(config.host, 19, Color.WHITE, 4)
+        if (live == null) {
+            text(if (scan != null) "Check this server" else "Disconnected", 22, Color.WHITE, 24)
+            if (scan != null) {
+                text("Continue only if this is your own server and the code came from a trusted screen.")
+            }
+            text(if (monitor) "Start a standby session here to let the approved phone connect."
+                else "The monitor must start standby before this phone can join.")
+            action(if (monitor) "Start standby" else if (scan == null) "Connect" else "Request pairing") {
+                connect(config)
+            }
+            if (scan != null) action("Cancel", false) {
+                scan = null
+                note = ""
+                render()
+            } else if (!monitor) action("Scan another invitation", false) { scanCode() }
+            return
+        }
+        text(live.status, 22, Color.WHITE, 18).apply {
+            background = tile(panel)
+            setPadding(dp(16), dp(16), dp(16), dp(16))
+        }
+        if (monitor && live.ready) {
+            when {
+                live.qr.isNotEmpty() -> {
+                    showQr(live.qr)
+                    text("One use. Expires in two minutes. Keep this screen private.", 14)
+                    action("Cancel invitation", false) { live.cancelInvite() }
+                }
+                live.candidate.isNotEmpty() -> {
+                    val key = live.candidate
+                    text("Approve only if all four groups match the subscriber phone.", 16, warm)
+                    code(key)
+                    action("Codes match · Approve") { if (live.candidate == key) live.approve() }
+                    action("Reject", false) { live.cancelInvite() }
+                }
+                live.trusted.isEmpty() -> {
+                    text("No subscriber approved. Keep both phones nearby for pairing.")
+                    action("Pair a subscriber") { live.invite() }
+                }
+                else -> {
+                    text("Subscriber fingerprint", 14)
+                    code(live.trusted)
+                    action("Revoke subscriber", false) {
+                        AlertDialog.Builder(this).setTitle("Revoke this phone?")
+                            .setMessage("It will need a new invitation to connect again.")
+                            .setNegativeButton("Cancel", null)
+                            .setPositiveButton("Revoke") { _, _ -> if (link === live) live.revoke() }.show()
+                    }
+                }
+            }
+        } else if (!monitor && identity != null) {
+            text(if (live.ready) "This phone’s fingerprint" else "Match this code on the monitor.")
+            code(identity!!.key)
+        }
+        action(if (monitor) "Stop standby" else "Disconnect", false) { live.stop() }
+        text("Keep both apps open for this test. If the connection drops, reconnect manually.", 14)
+    }
+
+    private fun code(key: String) {
+        text(fingerprint(key), 20, mint).typeface = Typeface.MONOSPACE
+    }
+
+    private fun showQr(payload: String) {
+        val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 600, 600)
+        val pixels = IntArray(600 * 600) { if (matrix[it % 600, it / 600]) Color.BLACK else Color.WHITE }
+        val bitmap = Bitmap.createBitmap(pixels, 600, 600, Bitmap.Config.RGB_565)
+        body.addView(ImageView(this).apply {
+            setImageBitmap(bitmap)
+            contentDescription = "Private subscriber invitation"
+            adjustViewBounds = true
+            maxHeight = dp(310)
+        }, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(16) })
+    }
+
+    private fun connect(config: Config) {
+        try {
+            val id = identity ?: localIdentity().also { identity = it }
+            val connection = Link(config, scan?.ticket.orEmpty(), id, store, {
+                if (link != null) render()
+            }, { message ->
+                link = null
+                note = message
+                render()
+            })
+            scan = null
+            note = ""
+            link = connection
+            connection.start()
+        } catch (_: Exception) {
+            link = null
+            note = "Unable to start. Check the device key and server name."
+        }
+        render()
+    }
+
+    @Suppress("DEPRECATION")
+    private fun scanCode() {
+        startActivityForResult(Intent(this, PrivateScanner::class.java)
+            .setAction("com.google.zxing.client.android.SCAN")
+            .putExtra("SCAN_FORMATS", "QR_CODE")
+            .putExtra("BEEP_ENABLED", false)
+            .putExtra("BARCODE_IMAGE_ENABLED", false)
+            .putExtra("SCAN_ORIENTATION_LOCKED", false), 1)
+    }
+
+    @Deprecated("Private scanner result")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode != 1 || resultCode != RESULT_OK) return
+        try {
+            val id = identity ?: localIdentity().also { identity = it }
+            scan = Scan.parse(data?.getStringExtra("SCAN_RESULT").orEmpty(), id.key)
+            note = ""
+        } catch (_: Exception) {
+            scan = null
+            note = "Invalid setup code or unavailable Android key. Scan a new code."
+        }
+        render()
+    }
+
+    override fun onConfigurationChanged(newConfig: Configuration) {
+        super.onConfigurationChanged(newConfig)
+        render()
+    }
+
+    override fun onDestroy() {
+        link?.stop()
+        super.onDestroy()
+    }
+}

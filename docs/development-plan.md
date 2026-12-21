@@ -52,10 +52,10 @@ Make the loss delay and sound/vibration preferences configurable. Offer alerts f
 
 ## Proposed architecture and trust
 
-- **Android** — one privately installed Kotlin/Compose APK with both roles. Start the required foreground service while the app is visible. Test opening and releasing the camera on demand after locking the monitor.
+- **Android** — one privately installed Kotlin APK with both roles. The current diagnostic and pairing prototypes have separate package names. Start the required foreground service while the app is visible. Test opening and releasing the camera on demand after locking the monitor.
 - **Laptop** — a browser subscriber served over HTTPS by nginx on a Raspberry Pi. Serve only the web build output. Keep the Git checkout and private configuration outside the web root.
 - **Public source** — support self-hosting with a configurable server address. Anyone can build a client. Only devices explicitly approved by the monitor may subscribe, change settings or receive status. Keep real deployment values out of the repository.
-- **Pi** — proposed FastAPI/WebSocket service for authenticated session setup and signalling. Use WebRTC for device-to-device media, with authenticated coturn relay fallback. Test both direct and relayed connections. No media storage on the Pi.
+- **Pi** — a [native FastAPI/WebSocket service](../deploy/README.md) behind nginx and managed by systemd. The current relay supports authenticated standby. Use WebRTC for device-to-device media, with authenticated coturn relay fallback. Test both direct and relayed connections. No media storage on the Pi.
 - **Pairing** — no public accounts. Each installation has its own identity. The phone subscriber scans a temporary QR code shown by the monitor. For a laptop the monitor scans the browser's code. Require local approval, single-use pairing and individual revocation, including immediate disconnection.
 - **Security review** — before exposing the service, specify how paired devices authenticate session setup, WebRTC fingerprints, controls and status. Reject replayed or unauthorized requests. Keep pairing secrets out of logs. Review the browser separately because the Pi supplies its executable code. Compromise of that host could affect the viewer even with encrypted transport.
 
@@ -75,14 +75,21 @@ The order and timing values are proposals. Update status and record Android vers
 
 | ID | Status | Demonstration required |
 | --- | --- | --- |
-| M0 | [APK built](../README.md) · Device testing pending | On the actual phones, lock the monitor, verify microphone progress, open and close the camera while locked, and test subscriber alarms across automatic Bedtime activation. |
-| M1 | Planned | Pair one Android subscriber. Demonstrate local start/stop, authenticated standby and revocation. Reject an unknown device, expired QR code and previous session. |
+| M0 | Short Android 17 checks passed · Longer runs pending | On the actual phones, lock the monitor, verify microphone progress, open and close the camera while locked, and test subscriber alarms across automatic Bedtime activation. |
+| M1 | [Prototype built](../README.md) · Pi and phone tests pending | Pair one Android subscriber. Demonstrate local start/stop, authenticated standby and revocation. Reject an unknown device, expired QR code and previous session. |
 | M2 | Planned | Listen on demand with screens locked. Switch Wi-Fi to mobile data, interrupt connectivity and silence the microphone independently. Verify warning, alarm, acknowledgement and recovery. |
 | M3 | Planned | Adjust detection remotely. Verify notifications without audio, five-second pre-roll, repeated triggers and return to silence. |
 | M4 | Planned | Add video and the laptop viewer. Run two subscribers with different modes. Stop one without disturbing the other. Verify no unwanted media in standby. |
 | M5 | Planned | Run overnight on the actual devices. Check lock, unplugging, incoming calls, automatic DND, Pi restart, relay fallback, network loss and phone reboot. Record missed alerts and recovery times. |
 
 **Deferred.** Push-to-talk, disabled by default, with speaker volume control and protection against triggering the detector during playback. Offline hotspot operation and metered-data accounting are outside the first version.
+
+## M1 test notes
+
+- The native installation uses an isolated Python environment, SQLite for public keys and an expiring bootstrap digest, and a single WebSocket worker bound to loopback. Only the HTTPS site needs to be public.
+- The monitor enrolls through a private local terminal. The phone generates a signing key in Android Keystore. The subscriber pins the monitor key from its invitation. The monitor pins the approved subscriber key after an in-person fingerprint comparison.
+- Standby tests use a fresh server challenge on each new connection and fresh signed probes every two seconds. Paired phones verify each other's replies. Only metadata and signed control messages travel through the Pi. The service remains trusted for availability, session metadata and control routing. This prototype does not implement WebRTC.
+- Local tests cover two simulated clients over TLS, expired invitations, replay, rejection, rejoining and revocation. The nginx template was exercised separately on loopback. Test the real deployment and two devices before treating M1 as complete.
 
 ## Implementation references
 
