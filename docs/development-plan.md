@@ -59,9 +59,19 @@ Make the loss delay and sound/vibration preferences configurable. Offer alerts f
 - **Pairing** — no public accounts. Each installation has its own identity. The phone subscriber scans a temporary QR code shown by the monitor. For a laptop the monitor scans the browser's code. Require local approval, single-use pairing and individual revocation, including immediate disconnection.
 - **Security review** — before exposing the service, specify how paired devices authenticate session setup, WebRTC fingerprints, controls and status. Reject replayed or unauthorized requests. Keep pairing secrets out of logs. Review the browser separately because the Pi supplies its executable code. Compromise of that host could affect the viewer even with encrypted transport.
 
+## M0 diagnostic APK
+
+Plan for one sideloadable APK targeting Android 17 (API 37), with a provisional minimum of Android 8.0 (API 26). Verify each role on the device that will run it. An installable APK alone does not establish that monitoring works while locked.
+
+Run each role's tests independently on a single phone. No Pi, second phone or ADB required. Display the Android version, API level and test results locally. Keep audio and camera frames in memory only, discard them after processing and send nothing off the phone.
+
+- **Monitor test.** Start while unlocked, then lock the phone. Clap once about ten seconds later. Check for a matching sound event, gaps in microphone processing and camera frames from a timed open/close cycle while locked. Repeat unplugged.
+- **Microphone status.** On Android 10 and newer, check [whether Android silenced the input](https://developer.android.com/reference/android/media/AudioRecordingConfiguration#isClientSilenced()). On Android 8 and 9, mark this specific check unavailable. On every version, require a detected test sound before reporting success.
+- **Subscriber test.** Schedule a test alert, lock the phone and confirm by hand whether it was audible. Repeat across automatic Bedtime activation. Distinguish an attempted alert from one the user heard.
+
 ## Milestones
 
-The order and timing values are proposals. Update status and record tested devices, Android versions, observations and remaining issues as work proceeds.
+The order and timing values are proposals. Update status and record Android versions, sanitized observations and remaining issues as work proceeds. Keep device identifiers and raw diagnostics private.
 
 | ID | Status | Demonstration required |
 | --- | --- | --- |
