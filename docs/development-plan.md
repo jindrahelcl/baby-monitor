@@ -53,7 +53,8 @@ Make the loss delay and sound/vibration preferences configurable. Offer alerts f
 ## Proposed architecture and trust
 
 - **Android** — one privately installed Kotlin/Compose APK with both roles. Start the required foreground service while the app is visible. Test opening and releasing the camera on demand after locking the monitor.
-- **Laptop** — a browser subscriber served over HTTPS by nginx on the existing public Raspberry Pi. Follow the [pico-sequencer deployment pattern](https://github.com/jindrahelcl/pico-sequencer/blob/remote-control/docs/remote-control-plan.md).
+- **Laptop** — a browser subscriber served over HTTPS by nginx on a Raspberry Pi. Serve only the web build output. Keep the Git checkout and private configuration outside the web root.
+- **Public source** — support self-hosting with a configurable server address. Anyone can build a client. Only devices explicitly approved by the monitor may subscribe, change settings or receive status. Keep real deployment values out of the repository.
 - **Pi** — proposed FastAPI/WebSocket service for authenticated session setup and signalling. Use WebRTC for device-to-device media, with authenticated coturn relay fallback. Test both direct and relayed connections. No media storage on the Pi.
 - **Pairing** — no public accounts. Each installation has its own identity. The phone subscriber scans a temporary QR code shown by the monitor. For a laptop the monitor scans the browser's code. Require local approval, single-use pairing and individual revocation, including immediate disconnection.
 - **Security review** — before exposing the service, specify how paired devices authenticate session setup, WebRTC fingerprints, controls and status. Reject replayed or unauthorized requests. Keep pairing secrets out of logs. Review the browser separately because the Pi supplies its executable code. Compromise of that host could affect the viewer even with encrypted transport.

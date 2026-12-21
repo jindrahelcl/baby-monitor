@@ -1,0 +1,23 @@
+# Local deployment settings and runtime state
+.env
+.env.*
+!.env.example
+/.local/
+/private/
+local.properties
+keystore.properties
+signing.properties
+
+# Key material
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.pem
+*.key
+
+# Local diagnostics and device captures
+*.log
+*.pcap
+*.pcapng
+/captures/
