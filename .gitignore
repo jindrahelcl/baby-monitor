@@ -21,3 +21,11 @@ signing.properties
 *.pcap
 *.pcapng
 /captures/
+
+# Local Android tools and build outputs
+.gradle/
+.kotlin/
+.idea/
+build/
+*.apk
+*.aab

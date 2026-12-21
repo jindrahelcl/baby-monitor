@@ -1,0 +1,4 @@
+<resources>
+    <string name="threshold">Sound threshold   %1$d dBFS</string>
+    <string name="peak">Peak %1$d dBFS</string>
+</resources>
