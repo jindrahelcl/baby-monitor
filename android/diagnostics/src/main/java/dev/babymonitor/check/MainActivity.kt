@@ -204,7 +204,12 @@ class MainActivity : Activity() {
                 })
             })
             card.label("Lower values pick up quieter sounds.", 14)
-            card.label("DND " + alerts.dnd() + "  ·  Enable it to reduce interruptions.", 14, amber, 12)
+            val dnd = alerts.dnd()
+            when (dnd) {
+                "off" -> card.label("DND off  ·  Enable it to reduce interruptions.", 14, amber, 12)
+                "unknown" -> card.label("Check Do Not Disturb in Settings.", 14, amber, 12)
+                else -> card.label("DND active  ·  " + dnd, 14, mint, 12)
+            }
         } else {
             card.label(alerts.alarmInfo(), 15, amber, 16)
             card.label("Use a comfortable alarm volume. Check Bedtime exceptions in system settings.", 14, grey, 8)

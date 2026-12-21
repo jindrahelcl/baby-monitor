@@ -1,6 +1,6 @@
 # Baby Monitor
 
-Personal use · Planning draft · 21 December 2026
+Personal use · In progress · 21 December 2026
 
 Use a spare Android phone in the bedroom. Listen or watch from an Android phone and, optionally, a laptop at the same time. The bedroom may have poor Wi-Fi and be out of hotspot range. Assume the spare phone has mobile data. An internet connection is required for the first version.
 
@@ -61,7 +61,7 @@ Make the loss delay and sound/vibration preferences configurable. Offer alerts f
 
 ## M0 diagnostic APK
 
-Plan for one sideloadable APK targeting Android 17 (API 37), with a provisional minimum of Android 8.0 (API 26). Verify each role on the device that will run it. An installable APK alone does not establish that monitoring works while locked.
+The standalone diagnostic APK targets Android 17 (API 37), with a provisional minimum of Android 8.0 (API 26). Verify each role on the device that will run it. An installable APK alone does not establish that monitoring works while locked.
 
 Run each role's tests independently on a single phone. No Pi, second phone or ADB required. Display the Android version, API level and test results locally. Keep audio and camera frames in memory only, discard them after processing and send nothing off the phone.
 
@@ -75,7 +75,7 @@ The order and timing values are proposals. Update status and record Android vers
 
 | ID | Status | Demonstration required |
 | --- | --- | --- |
-| M0 | Planned | On the actual phones, lock the monitor, verify microphone progress, open and close the camera while locked, and test subscriber alarms across automatic Bedtime activation. |
+| M0 | [APK built](../README.md) · Device testing pending | On the actual phones, lock the monitor, verify microphone progress, open and close the camera while locked, and test subscriber alarms across automatic Bedtime activation. |
 | M1 | Planned | Pair one Android subscriber. Demonstrate local start/stop, authenticated standby and revocation. Reject an unknown device, expired QR code and previous session. |
 | M2 | Planned | Listen on demand with screens locked. Switch Wi-Fi to mobile data, interrupt connectivity and silence the microphone independently. Verify warning, alarm, acknowledgement and recovery. |
 | M3 | Planned | Adjust detection remotely. Verify notifications without audio, five-second pre-roll, repeated triggers and return to silence. |

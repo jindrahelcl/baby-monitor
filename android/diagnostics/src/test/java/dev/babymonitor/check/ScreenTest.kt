@@ -14,7 +14,7 @@ import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config
 
 @RunWith(RobolectricTestRunner::class)
-@Config(sdk = [35])
+@Config(sdk = [26, 35, 37])
 class ScreenTest {
     private fun View.flatten(): List<View> = listOf(this) +
         if (this is ViewGroup) (0 until childCount).flatMap { getChildAt(it).flatten() } else emptyList()

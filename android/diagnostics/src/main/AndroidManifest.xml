@@ -10,7 +10,8 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
-    <application android:allowBackup="false" android:dataExtractionRules="@xml/extraction" android:usesCleartextTraffic="false"
+    <application android:allowBackup="false" android:fullBackupContent="false"
+        android:dataExtractionRules="@xml/extraction" android:usesCleartextTraffic="false"
         android:label="Monitor Check" android:icon="@drawable/mark" android:theme="@style/CheckTheme">
         <activity android:name=".MainActivity" android:launchMode="singleTop" android:exported="true">
             <intent-filter>
