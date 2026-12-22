@@ -65,9 +65,12 @@ class Registry:
                        "owner TEXT, subscriber TEXT, digest BLOB, expires INTEGER)")
             db.execute("INSERT OR IGNORE INTO devices(id) VALUES(1)")
 
-    def issue(self):
+    def issue(self, *, reset_pairing=False):
         token = nonce()
         with closing(sqlite3.connect(self.path)) as db, db:
+            if reset_pairing:
+                # The local reset and the new setup ticket commit together.
+                db.execute("UPDATE devices SET owner=NULL, subscriber=NULL WHERE id=1")
             result = db.execute("UPDATE devices SET digest=?, expires=? WHERE owner IS NULL",
                                 (hashlib.sha256(token.encode()).digest(), int(time.time()) + 300))
             if not result.rowcount:
@@ -102,14 +105,17 @@ if __name__ == "__main__":
     os.umask(0o077)
     parser = argparse.ArgumentParser(description="Enroll the first monitor. Run on the Pi.")
     parser.add_argument("hostname", help="Dedicated HTTPS hostname without a scheme, port or path")
-    host = parser.parse_args().hostname.lower()
+    parser.add_argument("--reset-pairing", action="store_true",
+                        help="Clear the monitor and subscriber before enrollment. Stop the relay first.")
+    args = parser.parse_args()
+    host = args.hostname.lower()
     if not re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,63}", host):
         parser.error("Use a fully qualified hostname")
     try:
-        ticket = Registry(state_path()).issue()
+        ticket = Registry(state_path()).issue(reset_pairing=args.reset_pairing)
     except ValueError as exc:
         parser.error(str(exc))
     qr = qrcode.QRCode(border=4)
     qr.add_data(f"BM1|monitor|{host}|{ticket}")
-    print("Private setup QR. Scan on the monitor within five minutes and start standby.")
+    print("Private setup QR. Scan on the monitor within five minutes and tap Start monitor or Start standby.")
     qr.print_ascii(tty=sys.stdout.isatty(), invert=True)

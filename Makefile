@@ -1,8 +1,9 @@
-.PHONY: install deploy pull server web nginx host invite enroll switch-monitor restore-monitor
+.PHONY: install deploy pull server web nginx host invite enroll reset-pairing switch-monitor restore-monitor
 .NOTPARALLEL:
 
 state := /var/lib/baby-monitor
 venv := /opt/baby-monitor/venv
+site := /etc/nginx/sites-available/baby-monitor
 
 install: host server web nginx
 deploy: install
@@ -22,7 +23,7 @@ host:
 	printf '%s\n' "$${HOST:?Set HOST=monitor.example.com}" | grep -Eqx '([a-z0-9-]+\.)+[a-z]{2,}'
 
 nginx: deploy/nginx.conf.template host
-	sed 's/monitor\.example\.com/$(HOST)/g' $< > /etc/nginx/sites-available/baby-monitor
+	sed 's/monitor\.example\.com/$(HOST)/g' $< > $(site)
 	nginx -t
 	systemctl reload nginx
 
@@ -31,6 +32,14 @@ invite:
 
 enroll: host
 	runuser -u baby-monitor -- $(venv)/bin/python -B $(venv)/identity.py "$(HOST)"
+
+# Reinstalling the monitor invalidates both pairings. Use the checked-out
+# helper even when the installed relay predates this command.
+reset-pairing: export HOST ?= $(shell awk '$$1 == "server_name" && NF == 2 { sub(/;$$/, "", $$2); print $$2 }' "$(site)")
+reset-pairing: host
+	@set -e; systemctl stop baby-monitor; \
+	trap 'systemctl start baby-monitor || exit 1' EXIT; \
+	runuser -u baby-monitor -- $(venv)/bin/python -B - --reset-pairing "$$HOST" < server/identity.py
 
 # Explicit one-time switch to a new app identity. Keep both sets of keys on rollback.
 switch-monitor: host

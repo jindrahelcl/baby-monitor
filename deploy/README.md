@@ -21,9 +21,7 @@ The installer builds and tests a virtual environment as your login user. It then
 
 ## Update an existing v0.3 through v0.5 installation to v0.6
 
-Stop the current session. If using the private test ZIP, follow the [update instructions](../README.md#update-from-v03-through-v05). The ZIP installs the relay and web assets from a temporary source tree. It leaves your original checkout at its current revision.
-
-If your checkout already contains v0.6, run `sudo make server web` there. This restarts the service. Install v0.6 over the existing Android app and refresh the paired browser. Keep the current pairing and nginx configuration. Update both clients and the relay to use sound detection. See the [one-install test](../README.md#quick-test-with-one-install).
+Stop the session. Run `git pull --ff-only && sudo make server web` in the Pi checkout, install the new APK over the existing Android app and refresh the browser. This preserves pairing. See the [one-install test](../README.md#quick-test-with-one-install).
 
 ## Install or update the browser subscriber
 
@@ -79,7 +77,17 @@ sudo -u baby-monitor /opt/baby-monitor/venv/bin/python -B /opt/baby-monitor/venv
 
 Scan the setup code in the Android standby app and check the displayed host before starting. The ticket is valid for five minutes. Running the command again before enrollment invalidates the previous ticket. Once a monitor is enrolled, this command refuses to replace it.
 
-Only the monitor can approve or revoke the subscriber. If the monitor is lost or its key is erased, stop the service and move the private database aside from a trusted Pi login before starting fresh. This deliberately invalidates **all** existing pairings. Never put that database in the checkout.
+## After uninstalling the monitor app
+
+Uninstalling erases the phone's enrollment. To replace it, run this in the updated Pi checkout.
+
+```sh
+sudo make reset-pairing
+```
+
+This stops the relay, clears both pairings in place, prints a fresh setup QR code and starts the relay again. It creates no backup. The command reads the hostname from the dedicated nginx site. For a custom site, supply `HOST=monitor.example.com`.
+
+Scan the QR code on the phone and tap **Start monitor**. In the browser select **Forget this browser** and pair again. Normal app updates keep the pairing.
 
 ## Switch from Monitor Standby v0.2
 

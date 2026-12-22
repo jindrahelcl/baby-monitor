@@ -128,6 +128,26 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             self.db.issue()
 
+    async def test_reinstall_replaces_both_pairings_only_on_explicit_reset(self):
+        await self.pair()
+        await self.stop_server()
+        with self.assertRaises(ValueError):
+            self.db.issue()
+        self.assertEqual(self.db.subscriber(), self.sub.key)
+        inode = self.path.stat().st_ino
+        ticket = self.db.issue(reset_pairing=True)
+        self.assertEqual(self.path.stat().st_ino, inode)
+        self.assertEqual(list(self.path.parent.iterdir()), [self.path])
+        self.assertIsNone(self.db.subscriber())
+        await self.start_server()
+        await self.denied(await self.login(self.owner, "monitor"))
+        replacement = Phone()
+        monitor = await self.login(replacement, "monitor", ticket)
+        await read(monitor, "ready")
+        await self.denied(await self.login(self.sub))
+        with self.assertRaises(ValueError):
+            self.db.authenticate_owner(replacement.key, ticket)
+
     async def test_only_same_monitor_can_retry_while_old_socket_is_active(self):
         mon = await self.ready()
         for phone, ticket, code in ((Phone(), "", 1008), (self.owner, nonce(), 1008),
