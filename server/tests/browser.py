@@ -219,6 +219,7 @@ async def audio_check(page, start, owner, key):
     await expect(debug).to_contain_text("In 16 (avg")
     await expect(debug).to_contain_text("dropped 12 (8 late, 0 full)")
     await expect(debug).to_contain_text("playback gaps")
+    await expect(debug).to_contain_text(">1000ms=")
     await page.evaluate("location.hash = ''")
     await expect(debug).to_be_hidden()
     await expect(page.locator("#mic")).to_have_text("No fresh audio", timeout=3500)

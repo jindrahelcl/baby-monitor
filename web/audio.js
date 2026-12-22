@@ -2,8 +2,11 @@ import { decode, encode, message, requireValid } from "./wire.js";
 
 const algorithm = { name: "ECDH", namedCurve: "P-256" };
 const baseLead = .10;
-const maxLead = .60;
-const queueLimit = .68;
+const maxBuffer = 1.5;
+const minRate = .97;
+// Include the incoming 40 ms block even at the slowest playback speed.
+const maxLead = maxBuffer - .04 / minRate;
+const waitThresholds = [100, 300, 600, 1000];
 export const micStates = new Map([
   ["ok", "Microphone active"],
   ["unchecked", "Microphone active · mute status unknown"],
@@ -110,11 +113,13 @@ export class Listener {
     }
     const now = performance.now();
     const s = this.stats ??= { start: now, packets: 0, dropped: 0, late: 0, full: 0,
-      gaps: 0, last: null, wait: 0, processing: 0 };
+      gaps: 0, last: null, wait: 0, waits: waitThresholds.map(() => 0), processing: 0 };
     const rate = now - s.start < 1000 ? "…" : (1000 * s.packets / (now - s.start)).toFixed(1);
     const buffered = Math.max(0, Math.round(1000 * (this.next - this.context.currentTime)));
+    const waits = waitThresholds.map((ms, i) => `>${ms}ms=${s.waits[i]}`).join(" ");
     return `In ${s.packets} (avg ${rate}/s) · dropped ${s.dropped} (${s.late} late, ${s.full} full) · ` +
-      `playback gaps ${s.gaps} · max wait ${Math.round(s.wait)} ms · max processing ${Math.round(s.processing)} ms · buffer ${buffered} ms`;
+      `playback gaps ${s.gaps} · max wait ${Math.round(s.wait)} ms · max processing ${Math.round(s.processing)} ms · buffer ${buffered} ms · ` +
+      `waits in ${Math.floor((now - s.start) / 1000)} s ${waits}`;
   }
 
   drop(reason) {
@@ -129,7 +134,13 @@ export class Listener {
     if (s) {
       received ??= performance.now();
       s.packets++;
-      if (s.last !== null) s.wait = Math.max(s.wait, received - s.last);
+      if (s.last !== null) {
+        const wait = received - s.last;
+        s.wait = Math.max(s.wait, wait);
+        for (let i = 0; i < waitThresholds.length; i++) {
+          if (wait > waitThresholds[i]) s.waits[i]++;
+        }
+      }
       s.last = received;
     }
     const lease = this.lease;
@@ -153,7 +164,7 @@ export class Listener {
       const now = ctx.currentTime;
       // Keep a hard ceiling even if the device stops draining its audio buffer.
       if (ctx.state !== "running") return this.drop();
-      if (this.next - now > queueLimit) return this.drop("full");
+      if (this.next - now > maxLead) return this.drop("full");
       const buffer = ctx.createBuffer(1, 640, 16000);
       const peak = decodePcm(raw, buffer.getChannelData(0));
       this.level = Math.max(peak, this.level * .90);
@@ -175,10 +186,10 @@ export class Listener {
       this.late = this.reserve = this.holdUntil = 0;
     } else {
       // Allow for small differences between capture and playback clocks.
-      this.late = Math.max(0, Math.min(queueLimit, this.late + now - this.arrival - duration * 1.04));
-      // Remember recurring stalls. After five calmer seconds give back
-      // 10 ms of extra buffering per second instead of dropping blocks.
-      if (this.late > 0 && this.late >= this.reserve) this.holdUntil = now + 5;
+      this.late = Math.max(0, Math.min(maxBuffer, this.late + now - this.arrival - duration * 1.04));
+      // Similar stalls can be tens of seconds apart. Hold the reserve
+      // for 20 s after a near-peak delay, then give back 10 ms per second.
+      if (this.late > 0 && this.late >= .95 * this.reserve) this.holdUntil = now + 20;
       if (now > this.holdUntil) this.reserve -= duration * .01;
       this.reserve = Math.min(maxLead - baseLead, Math.max(this.late, this.reserve));
     }
@@ -193,7 +204,7 @@ export class Listener {
     // unchanged near the target and gently drain any excess afterwards.
     const error = this.next - now - target;
     const adjust = error < -.02 ? error + .02 : Math.max(0, error - .02) * .4;
-    this.catchUp += .18 * (Math.max(-.03, Math.min(.045, adjust)) - this.catchUp);
+    this.catchUp += .18 * (Math.max(minRate - 1, Math.min(.045, adjust)) - this.catchUp);
     node.playbackRate.value = 1 + this.catchUp;
     node.start(this.next);
     this.next += duration / node.playbackRate.value;
