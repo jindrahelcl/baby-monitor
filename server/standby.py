@@ -207,6 +207,7 @@ def create_app(path=None):
             return
         await ws.accept()
         session = None
+        close_code = 1008
         try:
             challenge = nonce()
             await send(ws, "challenge", nonce=challenge)
@@ -221,7 +222,11 @@ def create_app(path=None):
             verify(key, field(auth, "signature"), "auth", role, challenge, ticket)
             if role == "monitor":
                 if active:
-                    raise ValueError
+                    # The Pi can still see the old socket after a network change.
+                    # Only the same authenticated monitor may be told to retry.
+                    if key == active.key and not ticket:
+                        close_code = 1013
+                    return
                 trusted = db.authenticate_owner(key, ticket)
                 active = session = Session(db, ws, key, trusted)
                 await send(ws, "ready", session=session.id, key=trusted or "")
@@ -276,6 +281,6 @@ def create_app(path=None):
             elif session and ws is session.guest:
                 session.candidate = session.guest = None
                 await send(session.owner, "cancelled")
-            await close(ws)
+            await close(ws, close_code)
 
     return app

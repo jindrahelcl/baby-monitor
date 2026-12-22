@@ -113,6 +113,21 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         with self.assertRaises(ValueError):
             self.db.issue()
 
+    async def test_only_same_monitor_can_retry_while_old_socket_is_active(self):
+        mon = await self.ready()
+        for phone, ticket, code in ((Phone(), "", 1008), (self.owner, nonce(), 1008),
+                                    (self.owner, "", 1013)):
+            other = await self.login(phone, "monitor", ticket)
+            await self.denied(other)
+            self.assertEqual(other.close_code, code)
+        # A retry cannot displace the active connection.
+        await send(mon, "invite")
+        await read(mon, "invite")
+        await send(mon, "stop")
+        await self.denied(mon)
+        new = await self.login(self.owner, "monitor")
+        self.assertNotEqual((await read(new, "ready"))["session"], self.session)
+
     async def test_expired_ticket_and_replay(self):
         ticket = self.db.issue()
         with closing(sqlite3.connect(self.path)) as db, db:

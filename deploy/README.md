@@ -80,10 +80,10 @@ Only the monitor can approve or revoke the subscriber. If the monitor is lost or
 Baby Monitor v0.3 has its own app identity and needs a new enrollment. Install it alongside Monitor Standby. For an existing browser-capable Pi, stop standby in the old app and run this once from the updated checkout.
 
 ```sh
-sudo make switch-monitor HOST=monitor.example.com
+sudo make server web switch-monitor HOST=monitor.example.com
 ```
 
-This stops the relay, moves the existing private state directory to `/var/lib/baby-monitor.previous`, starts with fresh state and displays the setup QR. An existing backup blocks a second switch. If the code expires before enrollment, run `sudo make enroll HOST=monitor.example.com`.
+This updates the relay and browser, stops the relay, moves the existing private state directory to `/var/lib/baby-monitor.previous`, starts with fresh state and displays the setup QR. An existing backup blocks a second switch. If the code expires before enrollment, run `sudo make enroll HOST=monitor.example.com`.
 
 Scan the terminal QR in **Baby Monitor** and start standby. Pair the browser again. A separate browser profile keeps the old browser pairing available for rollback. To reuse the same profile, select **Forget this browser** first. This deletes the previous local key.
 
