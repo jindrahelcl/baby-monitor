@@ -2,7 +2,7 @@
 
 A personal Android baby monitor with a browser subscriber and self-hosted Raspberry Pi backend. See the [development plan](docs/development-plan.md) for milestones and privacy requirements.
 
-## Video and two subscribers · v0.7
+## Overnight checks · v0.8
 
 Start the monitor locally on an Android phone. Up to two approved devices can connect at once. Each can listen, watch, receive alerts or stay in standby. Detector settings are shared. Each receiver controls its own loss alarm.
 
@@ -31,7 +31,15 @@ Stop monitoring. From the Pi checkout, run the following command as the regular 
 git pull --ff-only && sudo make update
 ```
 
-Install the v0.7 APK over the existing app on each phone and refresh the browser. The Pi adds a second subscriber slot automatically. Existing pairings stay in place.
+Install the v0.8 APK over the existing app on each phone and refresh the browser. The Pi adds a second subscriber slot if needed. Existing pairings stay in place.
+
+### Try the overnight checks
+
+1. Tap **Start monitor**, connect a receiver and lock the monitor. Check the battery reading on the receiver.
+2. Test and arm the loss alarm on the receiver. Unplug the monitor briefly. Expect one alert and a change to **Unplugged**. Plug it in again.
+3. Switch the monitor offline for longer than the selected alarm delay. Listen for the repeated alarm. Restore the network and wait for a fresh reply. Open **Session report** on the receiver to check the recovery time.
+
+The report counts loss alarm attempts, long reply gaps, recovered interruptions and cases where an alarm was due but never attempted. Only a person can confirm what was audible. The totals stay in memory through retries. Read them before starting another connection, refreshing the browser or closing the app. See the [full trial checklist](docs/development-plan.md#m5-overnight-checks).
 
 ### Check the camera and both receivers
 
@@ -60,6 +68,7 @@ Use **Start standby** to check the connection and loss alarm without opening the
 - An acknowledged alarm remains silent for that interruption. If a failure clears on its own, the alarm stops automatically. Recovery needs a verified reply from the same run, a healthy microphone if enabled and fresh audio when playback is expected. An unconfirmed end stays visible until you disconnect. Confirmed Stop, confirmed revocation and manual **Disconnect** turn the alarm off.
 - **Android receiver.** After connecting, check alarm volume, notification permission and Do Not Disturb exceptions. Choose sound, vibration or both in **Change settings**. Tap **Test alarm in 5 seconds** and lock the phone. Check that you actually hear or feel the test, then tap **Arm loss alarm**. Try a real interruption across Bedtime activation. The notification offers **Silence** during an alarm. The app cannot guarantee delivery or override system settings.
 - **Browser receiver.** A suspended page, sleeping device, muted tab or blocked audio can prevent alerts. Confirm you hear the test. Closing or refreshing the tab ends the alarm.
+- **Power and recovery.** With v0.8 on all devices, a monitor using its microphone reports its battery level and charger status. By default an armed receiver alerts once when the monitor is unplugged or its unplugged battery reaches 20% or less. A single short cue after a loss alarm clears is optional and starts off. Change these options before arming.
 
 The devices use the existing HTTPS site. Audio and video pass through the Pi in encrypted blocks only while requested. This version makes no recordings. Opening **Sound settings** requests level readings. The Pi can see those readings, settings and event timing. Closing the panel stops the readings.
 
@@ -123,7 +132,7 @@ cd android
 ./gradlew :standby:testDebugUnitTest --rerun-tasks
 ```
 
-For a quick check with Node.js 24, run `node server/tests/alarm.mjs` and `node server/tests/sound.mjs` from the repository root. The tests simulate twelve hours of interruptions and twelve hours of automatic listening with long quiet periods. They also check settings and repeated alerts.
+For a quick check with Node.js 24, run `node server/tests/overnight.mjs`, `node server/tests/alarm.mjs` and `node server/tests/sound.mjs` from the repository root. They simulate twelve hours of interruptions and twelve hours of automatic listening with long quiet periods. They also check missed alarm attempts, power alerts, settings and repeated alerts.
 
 Run `node server/tests/video.mjs` for video reassembly, decoder backpressure and expiry, and `node server/tests/playback.mjs` for audio timing.
 

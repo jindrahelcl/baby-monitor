@@ -71,7 +71,7 @@ Run each role's tests independently on a single phone. No Pi, second phone or AD
 
 ## Milestones
 
-**Current step.** Run the [v0.7 video and two-receiver test](../README.md#check-the-camera-and-both-receivers) on physical devices. Keep the earlier sound, recovery, microphone muting and Bedtime checks open. Verify the camera can open after the monitor locks and closes after the last viewer stops.
+**Current step.** Run the [v0.8 overnight checks](#m5-overnight-checks) on physical devices. Start with the [short test](../README.md#try-the-overnight-checks) and [two receivers](../README.md#check-the-camera-and-both-receivers). The earlier microphone, sound, locked camera, revocation and Bedtime checks remain open.
 
 The order and timing values are proposals. Update status and record Android versions, sanitized observations and remaining issues as work proceeds. Keep device identifiers and raw diagnostics private.
 
@@ -82,7 +82,7 @@ The order and timing values are proposals. Update status and record Android vers
 | M2 | Audio, recovery and optional loss alarm in v0.5 · Physical tests pending | Listen on demand with screens locked. Switch Wi-Fi to mobile data, interrupt connectivity and silence the microphone independently. Verify warning, alarm, acknowledgement and recovery. |
 | M3 | Sound detection and automatic listening in v0.6 · Physical tests pending | Adjust detection remotely. Verify notifications without audio, five-second pre-roll, repeated triggers and return to silence. |
 | M4 | Video and two subscribers in v0.7 · Physical tests pending | Add video to Android and the browser. Run two subscribers with different modes. Stop one without disturbing the other. Verify no unwanted media in standby. |
-| M5 | Planned | Run overnight on the actual devices. Check lock, unplugging, incoming calls, automatic DND, Pi restart, relay fallback, network loss and phone reboot. Record missed alerts and recovery times. |
+| M5 | Automated checks in v0.8 · Physical trial pending | Run overnight on the actual devices. Check lock, unplugging, incoming calls, automatic DND, Pi restart, relay fallback, network loss and phone reboot. Record missed alerts and recovery times. |
 
 **Planned audio quality control.** Add a sample rate selector under **Sound settings**. Let the subscriber switch remotely between 8 kHz for lower bandwidth, 16 kHz by default and 24 kHz for higher fidelity without restarting the monitor. Verify each rate on Android, the Pi relay and the browser, and measure bandwidth during live listening.
 
@@ -117,7 +117,7 @@ The order and timing values are proposals. Update status and record Android vers
 - When armed, the subscriber repeats a pair of tones about every 3.5 seconds by default. Android can also vibrate. Silencing leaves the warning visible and normal retries running. Only recovery clears that acknowledgement. The monitor confirms local Stop or revocation with the current channel and last answered probe. A terminal refusal or an unconfirmed end keeps an armed alarm active pending local dismissal.
 - The Android subscriber checks alarm volume, interruption mode and notification access periodically. Its five-second delayed test uses the same output as an actual incident. Test the notification action, screen lock and Bedtime mode on hardware. Neither a successful audio request nor a reported setting proves audibility.
 - The browser plays the test during arming. It needs to stay awake with tab and system audio enabled. Alarm playback runs independently of live audio. A sleeping laptop is unsuitable for this test.
-- The alarm covers loss of monitoring. Battery and charger alerts and an audible recovery option remain pending.
+- In v0.8 the receiver also supports charger and low battery alerts and an optional audible recovery cue.
 
 ## M3 sound detection prototype
 
@@ -135,6 +135,24 @@ The order and timing values are proposals. Update status and record Android vers
 - Camera2 supplies one stream shared by active viewers, preferring the rear camera. Send up to four JPEG frames per second with the longer edge up to 480 pixels. Under congestion reduce the longer edge to 240 pixels and the rate to about 1.5 frames per second. Split encrypted frames into pieces of up to 2,000 bytes so audio and control messages can pass between them. Drop outdated or incomplete pictures and blank stale video. Camera failure leaves audio and alarms available.
 - Each viewer can zoom to 4× and pan without changing the other viewer's picture. Fullscreen and picture-in-picture use local platform controls where available. Hiding a viewer outside picture-in-picture stops its video request. The last request ending releases the camera. Reconnecting within the same run requires fresh grants.
 - Local tests use synthetic images and audio. They cover migration of an existing pairing, separate grants, stalled receivers, revocation, per-viewer stop, renewed connections, expired requests and invalid frames. They cannot establish actual lock-screen camera access, device rotation, battery use or reliable operation over mobile data. Test those on the phones before an overnight trial.
+
+## M5 overnight checks
+
+**Automated results.** Both the Android and browser alarm tests advance a simulated clock through 12 hours. Each recorded all 36 expected alarm attempts, 48 recoveries including 12 brief network switches, and a longest recovery of 30 seconds. The tests inject outages, a silenced microphone and stalled playback. Separate cases check paused timers, blocked audio and alarm setting changes. They cannot establish real alert delivery or battery life.
+
+The relay tests restart a local server with two receivers. Chromium also reconnects through a local nginx installation. All current connections use the Pi relay. The proposed direct WebRTC connection and TURN fallback remain unimplemented, so switching between those routes is untested.
+
+**Physical trial pending.** Use independent supervision throughout. First run the short test above. If you have an Android receiver, test with its screen locked. Keep the browser awake for browser tests.
+
+| Trial | What to check |
+| --- | --- |
+| Lock and unplug | Listen for one unplug alert and reconnect the charger. Trigger a sound with the monitor locked. Verify listening and on-demand video. |
+| Call and Bedtime | Take a call on the monitor. If it loses microphone access, expect a warning and an alarm after the delay. Repeat a network loss across scheduled DND on the receiver. Check actual sound or vibration. |
+| Network and Pi | Switch Wi-Fi to mobile data and back. Try a longer outage, then separately run `sudo systemctl restart baby-monitor` on the Pi. Confirm both receivers recover after fresh verified replies and any requested audio returns. |
+| Overnight | Leave the armed session running across the scheduled settings change. Check the report before disconnecting. Compare it with the interruptions and sounds you observed. |
+| Reboot last | Reboot the monitor without pressing Stop. The receiver should alarm. The phone must stay stopped until a new local Start. Reconnect and re-arm for the new session. |
+
+Keep a private note of the Android versions, alarm delay, interruption, expected and heard alerts, output warnings and recovery time. Record inaudible alerts separately from missing attempts. The in-memory **Session report** does not survive a receiver restart. A deliberate Stop ends monitoring quietly. An unexpected service shutdown no longer sends the same confirmation as a deliberate Stop.
 
 ## Implementation references
 

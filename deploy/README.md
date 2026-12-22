@@ -19,11 +19,11 @@ curl -fsS http://127.0.0.1:8765/healthz
 
 The installer builds and tests a virtual environment as your login user. It then uses sudo to install a dedicated service account, a runtime under /opt/baby-monitor and a systemd unit. State lives under /var/lib/baby-monitor. It does not configure nginx or change DNS. For updates, run `git pull --ff-only` and repeat `./deploy/install-service` outside an active session. A restart ends standby. Previous runtime directories are retained for rollback.
 
-## Update an existing installation to v0.7
+## Update an existing installation to v0.8
 
 Stop the session. For an installation using the supplied nginx template, run `git pull --ff-only && sudo make update` in the Pi checkout. The update reads the hostname from the dedicated nginx site, installs the relay and browser, and replaces that site with the latest template. If you have customized the site, use `sudo make server web` and review the nginx limits separately.
 
-The relay adds a nullable second subscriber column on startup. It keeps existing approvals in place. Install the APK over the existing Android app and refresh the browser. See the [two-receiver test](../README.md#check-the-camera-and-both-receivers).
+The relay adds a nullable second subscriber column on startup if needed. It keeps existing approvals in place. Install the APK over the existing Android app and refresh the browser. See the [overnight checks](../README.md#try-the-overnight-checks) and [two-receiver test](../README.md#check-the-camera-and-both-receivers).
 
 ## Install or update the browser subscriber
 
@@ -116,6 +116,8 @@ sudo -u baby-monitor timeout 2 head -n1 /var/lib/baby-monitor/invitation
 Paste the entire line into **Use Pi invitation** and click **Request pairing**. Compare all four fingerprint groups before approving on the phone. The command reads the same invitation from a private Linux named pipe. It cannot start a session, issue a new ticket or approve a browser. The pipe holds one line in memory. If you need another copy, cancel the invitation on the phone and create a fresh one. Keep the terminal and clipboard private.
 
 ## Trust boundaries
+
+In v0.8 a microphone-enabled monitor can include battery percentage and charger status in a signed reply to a paired receiver. Both peers must support the feature. These readings are visible to the Pi. The relay does not store them. Each receiver keeps its session report in memory only.
 
 - One service worker handles one active monitor and up to two independently approved subscribers. SQLite stores device public keys and a digest of a pending setup ticket. No unattended registration is available.
 - The server sends a fresh challenge per WebSocket. Both clients prove possession of a P-256 signing key. The subscriber invitation expires after two minutes or a single claim. Verify the subscriber key fingerprint in person before approving it.
