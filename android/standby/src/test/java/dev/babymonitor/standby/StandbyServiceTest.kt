@@ -217,8 +217,14 @@ class StandbyServiceTest {
             assertEquals(old.request().url, fresh.request().url)
             old.receive("challenge", "nonce" to nonce())
             assertTrue(old.sent.isEmpty())
-            fresh.login(scan.ticket)
+            // A newly enrolled monitor has no approved subscriber yet.
+            fresh.receive("challenge", "nonce" to nonce())
+            assertEquals(scan.ticket, fresh.sent.single().getString("ticket"))
+            assertNull(Store(service).read())
+            fresh.receive("ready", "session" to nonce(), "key" to "")
             assertEquals(scan.config, Store(service).read())
+            assertTrue(service.link?.ready == true)
+            assertTrue(service.link?.trusted.isNullOrEmpty())
             service.link!!.stop()
         }
         controller.destroy()
