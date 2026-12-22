@@ -52,7 +52,7 @@ export class Listener {
   }
 
   async start() {
-    const context = this.context = new AudioContext({ latencyHint: "interactive" });
+    const context = this.context = new AudioContext({ latencyHint: "playback" });
     await context.resume();
     const pair = await crypto.subtle.generateKey(algorithm, false, ["deriveBits"]);
     const key = encode(await crypto.subtle.exportKey("spki", pair.publicKey));
@@ -66,7 +66,7 @@ export class Listener {
   clear() {
     this.generation = Symbol();
     this.lease = null;
-    this.last = this.next = this.level = 0;
+    this.last = this.next = this.level = this.catchUp = 0;
     for (const node of this.nodes) {
       node.stop();
       node.disconnect();
@@ -114,7 +114,8 @@ export class Listener {
       lease.count = count;
       const ctx = this.context;
       const now = ctx.currentTime;
-      if (ctx.state !== "running" || this.next - now > .32) return;
+      // Keep a hard ceiling even if the device stops draining its audio buffer.
+      if (ctx.state !== "running" || this.next - now > .44) return;
       const buffer = ctx.createBuffer(1, 640, 16000);
       const peak = decodePcm(raw, buffer.getChannelData(0));
       this.level = Math.max(peak, this.level * .90);
@@ -123,11 +124,23 @@ export class Listener {
       node.connect(ctx.destination);
       this.nodes.add(node);
       node.onended = () => { this.nodes.delete(node); node.disconnect(); };
-      if (this.next < now + .005) this.next = now + .10;
-      node.start(this.next);
-      this.next += buffer.duration;
+      this.schedule(node, now);
       this.last = Date.now();
     } finally { new Uint8Array(raw).fill(0); }
+  }
+
+  schedule(node, now) {
+    if (this.next < now + .005) {
+      this.next = now + .10;
+      this.catchUp = 0;
+    }
+    // The capture and playback clocks can drift. Drain a growing queue
+    // gradually so a small clock difference doesn't cost whole blocks.
+    const excess = Math.max(0, this.next - now - .13);
+    this.catchUp += .18 * (Math.min(.045, excess * .4) - this.catchUp);
+    node.playbackRate.value = 1 + this.catchUp;
+    node.start(this.next);
+    this.next += node.buffer.duration / node.playbackRate.value;
   }
 
   status(mic) {

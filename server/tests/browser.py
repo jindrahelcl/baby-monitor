@@ -111,6 +111,29 @@ async def answer(page, phone, owner, session, key):
     await expect(page.locator("#status")).to_have_text("Connected")
 
 
+async def playback_clock(page):
+    # Simulate five minutes with a slow output clock, without waiting five
+    # minutes or depending on the machine's actual audio driver.
+    assert await page.evaluate("""async () => {
+        const { Listener } = await import("/audio.js");
+        const listener = new Listener();
+        const node = { buffer: { duration: .04 }, playbackRate: {}, start(t) { this.at = t; } };
+        for (const speed of [1, .97]) {
+            listener.clear();
+            for (let i = 0; i < 7500; i++) {
+                const now = i * .04 * speed;
+                if (listener.next - now > .32) return false;
+                listener.schedule(node, now);
+                if (node.at < now || !(node.playbackRate.value >= 1 && node.playbackRate.value <= 1.045))
+                    return false;
+                if (speed === 1 && node.playbackRate.value !== 1) return false;
+            }
+        }
+        listener.clear();
+        return listener.next === 0 && listener.catchUp === 0;
+    }""")
+
+
 async def audio_check(page, start, owner, key):
     # The browser must feed the actual Web Audio path with decoded samples.
     await page.evaluate("""() => {
@@ -341,6 +364,7 @@ async def exercise(tmp, browser):
     await phone.close()
     await page.reload()
     await expect(page.locator("#connect")).to_be_visible()
+    await playback_clock(page)
     await audio_check(page, start, owner, key)
     page.once("dialog", lambda dialog: asyncio.create_task(dialog.accept()))
     await page.click("#forget")
