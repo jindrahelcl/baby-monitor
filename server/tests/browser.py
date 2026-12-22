@@ -14,7 +14,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
 
 from fixture import certificate
-from identity import Registry, decode, verify
+from identity import Registry, decode, nonce, verify
 from test_standby import Phone, read, send
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -115,10 +115,12 @@ async def exercise(tmp, browser):
         return await connect(URL, ssl=context, proxy=None,
                              additional_headers={"X-Standby-Origin": "https://other.invalid"}, **kwargs)
 
-    async def start(ticket):
+    async def start(ticket, run=None, sequence=0):
         phone = await open_socket()
-        challenge = (await read(phone, "challenge"))["nonce"]
-        await send(phone, "auth", **owner.auth("monitor", challenge, ticket))
+        challenge = await read(phone, "challenge")
+        auth = (owner.monitor_auth(challenge, run, sequence, ticket) if run
+                else owner.auth("monitor", challenge["nonce"], ticket))
+        await send(phone, "auth", **auth)
         return phone, (await read(phone, "ready"))["session"]
 
     page = await browser.new_page(ignore_https_errors=True)
@@ -157,7 +159,8 @@ async def exercise(tmp, browser):
     await page.reload()
     await page.click("#connect")
     await expect(page.locator("#notice")).to_contain_text("declined")
-    phone, session = await start("")
+    run = nonce()
+    phone, session = await start("", run)
     await page.click("#connect")
     await prove(page, phone, owner, session, key)
     # A slow, valid reply should trigger a new check on the same socket.
@@ -187,11 +190,30 @@ async def exercise(tmp, browser):
     await expect(page.locator("#retries")).to_have_text("1")
     assert float((await page.locator("#gap").inner_text()).split()[0]) >= 12
 
+    # Wi-Fi disappears. The first automatic browser retry happens before
+    # the monitor has a working data connection. Leave the tab untouched.
+    await phone.close()
+    await expect(page.locator("#retries")).to_have_text("2")
+    await asyncio.sleep(.4)
+    await expect(page.locator("#status")).to_have_text("Reconnecting")
+    previous = session
+    phone, session = await start("", run, 1)
+    assert previous != session
+    await prove(page, phone, owner, session, key)
+    await expect(page.locator("#retries")).to_have_text("3")
+
+    # On a quick handoff the new connection arrives before the old one dies.
+    previous = phone
+    phone, session = await start("", run, 2)
+    await expect(page.locator("#status")).to_have_text("Reconnecting")
+    await prove(page, phone, owner, session, key)
+    await previous.close()
+
     # If the monitor starts a new session during an interruption, automatic
     # recovery must stop. Joining the new session needs a user action.
     await phone.close()
     await expect(page.locator("#status")).to_have_text("Reconnecting")
-    phone, session = await start("")
+    phone, session = await start("", nonce())
     await read(phone, "joined")
     await read(phone, "left")
     await expect(page.locator("#notice")).to_contain_text("different session")

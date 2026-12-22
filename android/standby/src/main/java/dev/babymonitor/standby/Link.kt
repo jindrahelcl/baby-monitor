@@ -33,6 +33,10 @@ internal class Link(
     private var socket: WebSocket? = null
     private var challenged = false
     private var session = ""
+    // One random identifier per local Start. Never persist it or reuse it
+    // after Stop, even if the previous socket couldn't send a final message.
+    private val runId = nonce()
+    private var proposedChannel = ""
     private var pendingNonce = ""
     private val recent = java.util.ArrayDeque<String>()
     private var lastProbe = 0L
@@ -107,8 +111,14 @@ internal class Link(
             val n = checkedNonce(msg.getString("nonce"))
             val credential = ticket
             ticket = ""
+            val binding = if (isMonitor && msg.has("channel")) {
+                proposedChannel = checkedNonce(msg.getString("channel"))
+                val order = reconnects.toString()
+                arrayOf("run" to runId, "sequence" to order,
+                    "runProof" to id.sign("run", runId, order, proposedChannel))
+            } else emptyArray()
             if (!send("auth", "role" to config.role, "key" to id.key, "ticket" to credential,
-                "signature" to id.sign("auth", config.role, n, credential))) return
+                "signature" to id.sign("auth", config.role, n, credential), *binding)) return
             status = "Verifying device…"
             return
         }
@@ -120,6 +130,7 @@ internal class Link(
         if (type == "ready") {
             check(!ready && config.owner == id.key)
             session = checkedNonce(msg.getString("session"))
+            check(proposedChannel.isEmpty() || proposedChannel == session)
             trusted = msg.getString("key")
             store.save(config)
             mayRetry = true
@@ -284,7 +295,7 @@ internal class Link(
         end(if (isMonitor) "Standby stopped." else "Disconnected.")
     }
 
-    private fun detach() {
+    private fun detach(abort: Boolean = false) {
         val ws = socket
         socket = null
         main.removeCallbacksAndMessages(null)
@@ -293,9 +304,27 @@ internal class Link(
         connected = false
         challenged = false
         session = ""
+        proposedChannel = ""
         lastProof = 0
         recent.clear()
-        ws?.close(1000, null)
+        if (abort) ws?.cancel() else ws?.close(1000, null)
+    }
+
+    // Don't wait for the old network's ping deadline or a queued backoff.
+    // Never start an idle monitor or replay enrollment on a network event.
+    fun networkChanged() {
+        if (!running || !mayRetry) return
+        detach(abort = true)
+        delaySeconds = 1
+        retry()
+    }
+
+    private fun retry() {
+        if (!running || !mayRetry) return
+        reconnects++
+        status = "Reconnecting…"
+        open()
+        update()
     }
 
     // Retry transport loss only during a locally started, already enrolled
@@ -303,16 +332,11 @@ internal class Link(
     private fun lost(message: String) {
         if (!running) return
         if (!mayRetry) return end(message)
-        detach()
+        detach(abort = true)
         val wait = delaySeconds
         delaySeconds = (wait * 2).coerceAtMost(30)
-        status = "Connection lost. Retrying in $wait s…"
-        main.postDelayed({
-            reconnects++
-            status = "Reconnecting…"
-            open()
-            update()
-        }, wait * 1000L)
+        status = "$message Retrying in $wait s…"
+        main.postDelayed(::retry, wait * 1000L)
         update()
     }
 
@@ -328,14 +352,21 @@ internal class Link(
         main.post {
             if (socket !== webSocket) return@post
             if (code in listOf(1000, 1001, 1011, 1012, 1013)) {
-                lost("Connection closed. Start again to reconnect.")
+                lost(if (code == 1013) "Previous connection still active." else "Connection closed.")
             } else end("Connection declined. Check the code, device approval and active monitor.")
         }
     }
 
     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
         main.post {
-            if (socket === webSocket) lost("Cannot reach the secure service. Check the host, certificate and network.")
+            if (socket !== webSocket) return@post
+            // Show only a category. Exception text can contain deployment details.
+            lost(when (t) {
+                is java.net.UnknownHostException -> "Could not resolve the server name."
+                is javax.net.ssl.SSLException -> "Secure connection failed."
+                is java.net.SocketTimeoutException -> "Server timed out."
+                else -> "Cannot reach the server."
+            })
         }
     }
 }

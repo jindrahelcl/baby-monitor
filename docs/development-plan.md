@@ -71,7 +71,7 @@ Run each role's tests independently on a single phone. No Pi, second phone or AD
 
 ## Milestones
 
-**Current step.** Test automatic browser recovery while the monitor locks itself. Leave the tab visible and check **Longest gap** and **Browser retries** alongside the phone’s **Reconnect attempts**. The next media step is on-demand audio with capture health and recovery. Detection, video and simultaneous subscribers follow.
+**Current step.** Test automatic browser recovery when the locked monitor changes from Wi-Fi to mobile data and back. Leave the tab visible and check **Longest gap** and **Browser retries** alongside the phone’s **Reconnect attempts**. The next media step is on-demand audio with capture health and recovery. Detection, video and simultaneous subscribers follow.
 
 The order and timing values are proposals. Update status and record Android versions, sanitized observations and remaining issues as work proceeds. Keep device identifiers and raw diagnostics private.
 
@@ -90,6 +90,7 @@ The order and timing values are proposals. Update status and record Android vers
 
 - Android 17 and a browser completed pairing, rejoining and refusal after local stop. A connection dropped around screen lock in v0.2. The exact cause is unconfirmed.
 - In v0.3 a user-started foreground service owns the connection independently of the activity. It counts verified exchanges while the screen is off, refreshes a timed CPU wake lock and retries an enrolled monitor after transport loss. A locked phone answered a manual browser reconnect after a timeout without needing to reconnect itself. The cause of the delay is still unknown.
+- During the v0.3 Wi-Fi to mobile test, the monitor returned but the browser needed a manual connection. In v0.3.1 the monitor reacts to a change of default network. Each local Start creates a new in-memory identifier. The phone signs that identifier, a rising connection number and a fresh channel challenge. The relay and browser verify the handoff. Test this on physical devices in both directions.
 - After a verified connection, the browser retries timeouts and transport loss within the same session. A reply that took five seconds or longer triggers another check. Only a fresh verified reply clears the warning. A new monitor session requires a manual connection. Stop, revocation, rejection, failed verification and the **Disconnect** button all end retries.
 - The native installation uses an isolated Python environment, SQLite for public keys and an expiring bootstrap digest, and a single WebSocket worker bound to loopback. Only the HTTPS site needs to be public.
 - The monitor enrolls through a private local terminal. The phone generates a signing key in Android Keystore. The subscriber pins the monitor key from its invitation. The monitor pins the approved subscriber key after an in-person fingerprint comparison.

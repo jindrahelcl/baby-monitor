@@ -7,6 +7,8 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -26,6 +28,8 @@ class StandbyService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private val power by lazy { getSystemService(PowerManager::class.java)!! }
     private val notifications by lazy { getSystemService(NotificationManager::class.java)!! }
+    private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+    private var networkObserver: ConnectivityManager.NetworkCallback? = null
     private val store by lazy { Store(this) }
     private var wake: PowerManager.WakeLock? = null
     private var notified = ""
@@ -88,6 +92,7 @@ class StandbyService : Service() {
                 setReferenceCounted(false)
             }
             renewWakeLock()
+            if (next.config.role == MONITOR) watchNetwork(next)
             next.start()
         } catch (_: RuntimeException) {
             finish("Could not start standby. Open the app and try again.")
@@ -95,6 +100,32 @@ class StandbyService : Service() {
         }
         observer?.invoke()
         return START_NOT_STICKY
+    }
+
+    private fun watchNetwork(current: Link) {
+        val manager = connectivity ?: return
+        val observer = object : ConnectivityManager.NetworkCallback() {
+            private var previous: Network? = null
+            private var seenNetwork = false
+
+            override fun onAvailable(network: Network) {
+                if (link !== current || previous == network) return
+                previous = network
+                // Registration reports the current network once.
+                if (seenNetwork) current.networkChanged()
+                seenNetwork = true
+            }
+
+            override fun onLost(network: Network) {
+                if (network == previous) previous = null
+            }
+        }
+        try {
+            manager.registerDefaultNetworkCallback(observer, main)
+            networkObserver = observer
+        } catch (_: RuntimeException) {
+            // Socket failure and the periodic ping still trigger retries.
+        }
     }
 
     private fun renewWakeLock() {
@@ -140,6 +171,8 @@ class StandbyService : Service() {
     }
 
     private fun release() {
+        networkObserver?.let { connectivity?.unregisterNetworkCallback(it) }
+        networkObserver = null
         main.removeCallbacksAndMessages(null)
         wake?.let { if (it.isHeld) it.release() }
         wake = null

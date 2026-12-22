@@ -4,7 +4,9 @@ A personal Android baby monitor with a browser subscriber and self-hosted Raspbe
 
 ## Connected standby
 
-Test one Android monitor with **one subscriber**, either a browser or another Android phone. Use Baby Monitor (v0.3) to test the connection with the phone locked. The camera only scans pairing codes. There is no microphone permission, streaming or alarm yet. This build cannot supervise a child.
+Test one Android monitor with **one subscriber**, either a browser or another Android phone. Baby Monitor v0.3.1 adds automatic browser recovery when the monitor switches networks. The camera only scans pairing codes. There is no microphone permission, streaming or alarm yet. This build cannot supervise a child.
+
+**Updating from v0.3.** Stop standby. In the Pi checkout, run `git pull --ff-only && sudo make server web`. Install the APK over the existing app and refresh the browser. Start standby and click **Connect** in the paired browser. Skip enrollment and pairing.
 
 Upgrading from Monitor Standby v0.2? The new app installs separately. Follow the [one-time switch instructions](deploy/README.md#switch-from-monitor-standby-v02) to keep a rollback option.
 
@@ -15,7 +17,9 @@ Upgrading from Monitor Standby v0.2? The new app installs separately. Follow the
 5. Lock the phone for five minutes. Leave the browser visible. Check that the last reply stays fresh. Unlock the phone and check **Verified while screen off** and **Reconnect attempts**. A successful uninterrupted run has a growing count of verified exchanges and zero retries.
 6. Tap **Stop standby**. The browser should disconnect. Tap **Start standby** on the phone and **Connect** in the same browser profile. Reconnecting needs no new invitation.
 
-While active, the app holds a partial wake lock and shows a silent notification with a Stop action. It retries the monitor connection after transport loss using a fresh relay session. A disconnected subscriber can tap **Connect** again. Stopping, a process kill or a reboot requires a new local start. Real device power management can still interrupt the network.
+**Test a network switch.** With mobile data enabled and the browser connected, turn off Wi-Fi on the monitor. Leave the browser alone. Check that fresh replies resume automatically, then repeat when switching back to Wi-Fi. Check **Longest gap** and **Browser retries** on the laptop, and **Reconnect attempts** on the phone. The Android subscriber still needs a manual reconnect.
+
+While active, the app holds a partial wake lock and shows a silent notification with a Stop action. A network change can interrupt replies. An approved browser can rejoin the same running session automatically. Stopping, a process kill or a reboot requires a new local start and a manual connection.
 
 To change subscribers, choose **Revoke subscriber** on the monitor before pairing another device. This keeps the monitor enrolled. Clearing browser data or choosing **Forget this browser** removes the local key only. Keep invitations, fingerprints and hostnames private.
 

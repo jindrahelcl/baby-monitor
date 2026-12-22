@@ -89,6 +89,14 @@ class PairingTest {
             val returning = Link(subStore.read()!!, "", second, subStore, {}, { ended = it }, loopback)
             returning.start()
             until { returning.connected }
+            // Replace the real loopback socket while the monitor service is
+            // active. The Android subscriber can rejoin without pairing.
+            restarted.networkChanged()
+            until { restarted.ready && !returning.connected }
+            assertEquals(1, restarted.reconnects)
+            val afterSwitch = Link(subStore.read()!!, "", second, subStore, {}, {}, loopback)
+            afterSwitch.start()
+            until { afterSwitch.connected }
             restarted.revoke()
             until { restarted.trusted.isEmpty() && subStore.read() == null }
             restarted.stop()

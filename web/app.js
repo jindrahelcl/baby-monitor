@@ -51,6 +51,7 @@ function terminal(message) {
 
 const failures = {
   ended: "Standby ended on the monitor.",
+  away: "The phone is offline. Try Connect once the phone is back in standby.",
   changed: "The monitor started a different session. Select Connect to join it.",
   revoked: "The monitor revoked this browser’s access.",
   invalid: "Couldn’t verify the monitor. Check the pairing on your phone.",

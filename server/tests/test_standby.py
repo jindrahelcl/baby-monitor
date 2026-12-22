@@ -35,6 +35,11 @@ class Phone:
         return dict(role=role, key=self.key, ticket=ticket,
                     signature=self.sign("auth", role, nonce, ticket))
 
+    def monitor_auth(self, challenge, run, sequence, ticket=""):
+        order = str(sequence)
+        return dict(**self.auth("monitor", challenge["nonce"], ticket), run=run, sequence=order,
+                    runProof=self.sign("run", run, order, challenge["channel"]))
+
 
 async def send(ws, kind, **data):
     await ws.send(json.dumps(dict(type=kind, **data)))
@@ -71,11 +76,15 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.server.should_exit = True
         await asyncio.wait_for(self.task, 5)
 
-    async def open(self):
+    async def handshake(self):
         ws = await connect(self.url, proxy=None, additional_headers={
             "X-Standby-Origin": "https://monitor.example.com"})
         self.sockets.append(ws)
-        return ws, (await read(ws, "challenge"))["nonce"]
+        return ws, await read(ws, "challenge")
+
+    async def open(self):
+        ws, challenge = await self.handshake()
+        return ws, challenge["nonce"]
 
     async def login(self, phone, role="subscriber", ticket=""):
         ws, challenge = await self.open()
@@ -127,6 +136,56 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await self.denied(mon)
         new = await self.login(self.owner, "monitor")
         self.assertNotEqual((await read(new, "ready"))["session"], self.session)
+
+    async def test_authenticated_handoff_replaces_only_an_older_socket_of_same_run(self):
+        run = nonce()
+
+        async def resume(identifier, seq, ticket="", identity=None):
+            ws, challenge = await self.handshake()
+            payload = (identity or self.owner).monitor_auth(challenge, identifier, seq, ticket)
+            await send(ws, "auth", **payload)
+            return ws
+
+        old = await resume(run, 0, self.db.issue())
+        first = (await read(old, "ready"))["session"]
+        for identifier, seq, identity, code in ((nonce(), 1, self.owner, 1013),
+                                                (run, 0, self.owner, 1013),
+                                                (run, 2, Phone(), 1008)):
+            attempt = await resume(identifier, seq, identity=identity)
+            await self.denied(attempt)
+            self.assertEqual(attempt.close_code, code)
+        other, challenge = await self.handshake()
+        proof = self.owner.monitor_auth(challenge, run, 1)
+        proof["sequence"] = "2"
+        await send(other, "auth", **proof)
+        await self.denied(other)
+        self.assertEqual(other.close_code, 1008)
+        await send(old, "invite")
+        await read(old, "invite")
+        new = await resume(run, 2)
+        self.assertNotEqual((await read(new, "ready"))["session"], first)
+        await self.denied(old)
+        self.assertFalse((self.path.parent / "invitation").exists())
+        await self.denied(await resume(run, 1))
+        await send(new, "invite")
+        await read(new, "invite")
+
+    async def test_interrupted_monitor_and_deliberate_stop_are_distinct(self):
+        mon, sub = await self.pair()
+        await mon.close()
+        await self.denied(sub)
+        for device, ticket, code in ((self.sub, "", 1013), (Phone(), "", 1008),
+                                     (self.sub, nonce(), 1008)):
+            waiting = await self.login(device, ticket=ticket)
+            await self.denied(waiting)
+            self.assertEqual(waiting.close_code, code)
+        mon = await self.login(self.owner, "monitor")
+        await read(mon, "ready")
+        await send(mon, "stop")
+        await self.denied(mon)
+        stopped = await self.login(self.sub)
+        await self.denied(stopped)
+        self.assertEqual(stopped.close_code, 1008)
 
     async def test_expired_ticket_and_replay(self):
         ticket = self.db.issue()

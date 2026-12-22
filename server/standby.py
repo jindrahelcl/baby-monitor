@@ -1,6 +1,7 @@
 """M1 standby only. Run a single worker. All authorization transitions precede I/O."""
 import asyncio
 from collections import deque
+from dataclasses import dataclass
 import json
 import os
 from pathlib import Path
@@ -69,13 +70,38 @@ async def close(ws, code=1008):
             await asyncio.wait_for(ws.close(code), 3)
 
 
+@dataclass(frozen=True)
+class MonitorRun:
+    """The monitor attests which local Start owns this fresh connection."""
+    identifier: str
+    sequence: int
+    signature: str
+
+    @classmethod
+    def check(cls, auth, key, channel):
+        if not {"run", "sequence", "runProof"}.intersection(auth):
+            return None  # Older monitors can still connect and pair.
+        run = field(auth, "run")
+        order = field(auth, "sequence")
+        proof = field(auth, "runProof")
+        if len(decode(run)) != 32 or not re.fullmatch(r"0|[1-9][0-9]{0,9}", order):
+            raise ValueError
+        verify(key, proof, "run", run, order, channel)
+        return cls(run, int(order), proof)
+
+    def follows(self, previous):
+        return (previous is not None and self.identifier == previous.identifier
+                and self.sequence > previous.sequence)
+
+
 class Session:
-    def __init__(self, db, owner, key, subscriber):
+    def __init__(self, db, owner, key, subscriber, channel, run):
         self.db = db
         self.owner = owner
         self.key = key
         self.trusted = subscriber
-        self.id = nonce()
+        self.id = channel
+        self.run = run
         self.ticket = None
         self.pipe = None
         self.pipe_expiry = None
@@ -153,7 +179,11 @@ class Session:
             raise ValueError
 
     async def paired(self):
-        await send(self.peer, "joined", session=self.id, key=self.key)
+        binding = {}
+        if self.run:
+            binding = dict(run=self.run.identifier, sequence=str(self.run.sequence),
+                           signature=self.run.signature)
+        await send(self.peer, "joined", session=self.id, key=self.key, **binding)
         await send(self.owner, "joined", key=self.trusted)
 
     async def join(self, ws, key, ticket):
@@ -188,6 +218,7 @@ def create_app(path=None):
     path = Path(path or state_path())
     db = Registry(path)
     active = None
+    interrupted_peer = None
 
     # Remove a stale, empty FIFO after an unclean shutdown.
     endpoint = path.with_name("invitation")
@@ -201,7 +232,7 @@ def create_app(path=None):
 
     @app.websocket("/v1/standby")
     async def connect(ws: WebSocket):
-        nonlocal active
+        nonlocal active, interrupted_peer
         if not allowed_origin(ws) or ws.url.query:
             await ws.close()
             return
@@ -209,8 +240,8 @@ def create_app(path=None):
         session = None
         close_code = 1008
         try:
-            challenge = nonce()
-            await send(ws, "challenge", nonce=challenge)
+            challenge, channel = nonce(), nonce()
+            await send(ws, "challenge", nonce=challenge, channel=channel)
             auth = await asyncio.wait_for(receive(ws), 10)
             role, key, ticket = (field(auth, name) for name in ("role", "key", "ticket"))
             if field(auth, "type") != "auth" or role not in ("monitor", "subscriber"):
@@ -221,19 +252,32 @@ def create_app(path=None):
                 raise ValueError
             verify(key, field(auth, "signature"), "auth", role, challenge, ticket)
             if role == "monitor":
-                if active:
-                    # The Pi can still see the old socket after a network change.
-                    # Only the same authenticated monitor may be told to retry.
-                    if key == active.key and not ticket:
+                run = MonitorRun.check(auth, key, channel)
+                previous = active
+                if previous:
+                    if key != previous.key or ticket:
+                        return
+                    # Only a later connection from this very same local Start
+                    # may replace a socket the Pi still sees on the old network.
+                    if not run or not run.follows(previous.run):
                         close_code = 1013
-                    return
+                        return
                 trusted = db.authenticate_owner(key, ticket)
-                active = session = Session(db, ws, key, trusted)
+                if previous:
+                    previous.clear_ticket()
+                interrupted_peer = None
+                active = session = Session(db, ws, key, trusted, channel, run)
                 await send(ws, "ready", session=session.id, key=trusted or "")
+                if previous:
+                    await asyncio.gather(close(previous.peer, 1001), close(previous.owner, 1001))
             else:
                 session = active
                 if session is None:
-                    raise ValueError
+                    # Never invite a stranger or a revoked subscriber to retry.
+                    # No session can be created by this branch.
+                    if key == interrupted_peer and not ticket:
+                        close_code = 1013
+                    return
                 await session.join(ws, key, ticket)
 
             start, count = time.monotonic(), 0
@@ -273,6 +317,8 @@ def create_app(path=None):
             if session and ws is session.owner:
                 if active is session:
                     active = None
+                    # Explicit Stop already removed the active session above.
+                    interrupted_peer = session.trusted
                 await session.cancel_invite()
                 await close(session.peer, 1001)
             elif session and ws is session.peer:

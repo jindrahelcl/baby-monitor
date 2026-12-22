@@ -58,6 +58,27 @@ export function preferences() {
 
 export const warningMs = 5000;
 
+// A single tap on Start can span several authenticated connections. Trust
+// continuity only when the pinned phone attests to the new channel itself.
+async function monitorSession(msg, monitor) {
+  const { session, run, sequence, signature } = msg;
+  decode(session, 32);
+  if (run === undefined && sequence === undefined && signature === undefined) {
+    return { session }; // Old monitors can resume only the exact same channel.
+  }
+  decode(run, 32);
+  requireValid(typeof sequence === "string" && /^(0|[1-9][0-9]{0,9})$/.test(sequence));
+  requireValid(await crypto.subtle.verify(signing, monitor, decode(signature, 64),
+    message("run", run, sequence, session)));
+  return { session, run, sequence: Number(sequence) };
+}
+
+function canResume(previous, next) {
+  if (previous.run !== next.run) return false;
+  if (previous.session === next.session) return previous.sequence === next.sequence;
+  return !!previous.run && next.sequence > previous.sequence;
+}
+
 // One user-initiated connection. Only a verified session can be resumed.
 // Each retry uses a new socket, a fresh challenge and no pairing ticket.
 export class Link {
@@ -72,7 +93,7 @@ export class Link {
   open(ticket) {
     this.attempt = new Attempt(this.device, ticket, this.session, (state, value) => {
       if (state === "connected") {
-        this.session = this.attempt.session;
+        this.session = this.attempt.binding;
         if (this.lastReply) this.update("age", this.attempt.proof - this.lastReply);
         this.lastReply = this.attempt.proof;
         this.backoff = 1000;
@@ -83,7 +104,7 @@ export class Link {
 
   finish(reason) {
     this.attempt = null;
-    if (this.session && (reason === "timeout" || reason === "lost")) {
+    if (this.session && ["timeout", "lost", "away"].includes(reason)) {
       this.retryAt = Date.now() + this.backoff;
       this.backoff = Math.min(this.backoff * 2, 15000);
       this.update("retrying", this.retries);
@@ -136,7 +157,8 @@ class Attempt {
       }).catch(() => this.close("invalid"));
     };
     this.socket.onclose = event => {
-      queue.then(() => this.close(event.code === 1008 ? "declined" : "lost"));
+      const reason = event.code === 1008 ? "declined" : event.code === 1013 ? "away" : "lost";
+      queue.then(() => this.close(reason));
     };
   }
 
@@ -171,8 +193,9 @@ class Attempt {
     }
     if (msg.type === "joined" && ["waiting", "returning"].includes(this.state)) {
       requireValid(msg.key === this.device.owner);
-      decode(msg.session, 32);
-      if (this.expectedSession && msg.session !== this.expectedSession) return this.close("changed");
+      this.binding = await monitorSession(msg, this.device.monitor);
+      if (this.closed) return;
+      if (this.expectedSession && !canResume(this.expectedSession, this.binding)) return this.close("changed");
       this.session = msg.session;
       this.state = "joined";
       this.deadline = Date.now() + 10000;

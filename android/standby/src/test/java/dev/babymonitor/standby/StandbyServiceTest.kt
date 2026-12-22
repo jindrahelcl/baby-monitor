@@ -3,6 +3,7 @@ package dev.babymonitor.standby
 import android.app.Service
 import android.content.ComponentName
 import android.content.Intent
+import android.net.ConnectivityManager
 import android.os.Looper
 import android.os.PowerManager
 import android.view.View
@@ -21,6 +22,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config as TestSdk
+import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.shadows.ShadowPowerManager
 import java.io.IOException
 import java.time.Duration
@@ -88,6 +90,68 @@ class StandbyServiceTest {
         receive("probe", "nonce" to n, "signature" to subscriber.sign("probe", session, n))
         assertEquals("reply", sent.last().getString("type"))
         Identity.verify(owner.key, sent.last().getString("signature"), "reply", session, n)
+    }
+
+    private fun Socket.handoff(order: Int, ticket: String = ""): String {
+        val channel = nonce()
+        receive("challenge", "nonce" to nonce(), "channel" to channel)
+        val auth = sent.single()
+        assertEquals(ticket, auth.getString("ticket"))
+        assertEquals(order.toString(), auth.getString("sequence"))
+        val run = checkedNonce(auth.getString("run"))
+        Identity.verify(owner.key, auth.getString("runProof"), "run", run, order.toString(), channel)
+        receive("ready", "session" to channel, "key" to subscriber.key)
+        receive("joined", "key" to subscriber.key)
+        checkReply(channel)
+        return run
+    }
+
+    @Test fun changingNetworksWhileLockedPreservesOnlyTheLocallyStartedRun() {
+        val controller = Robolectric.buildService(StandbyService::class.java).create()
+        val service = controller.get()
+        val manager = shadowOf(service.getSystemService(ConnectivityManager::class.java)!!)
+        val ticket = nonce()
+        val wifi = ShadowNetwork.newInstance(901)
+        val mobile = ShadowNetwork.newInstance(902)
+        val old = start(service, ticket)
+        val callback = manager.networkCallbacks.single()
+        callback.onAvailable(wifi)
+        callback.onAvailable(mobile)
+        assertEquals(1, sockets.size) // Never retry an enrollment.
+        val run = old.handoff(0, ticket)
+        shadowOf(service.getSystemService(PowerManager::class.java)!!).setIsInteractive(false)
+        callback.onAvailable(mobile)
+        assertFalse(old.closed)
+        callback.onAvailable(wifi)
+        assertTrue(old.closed)
+        assertEquals(2, sockets.size)
+        old.drop()
+        assertEquals(run, sockets.last().handoff(1))
+        sockets.last().drop()
+        callback.onLost(wifi)
+        callback.onAvailable(mobile)
+        assertEquals(run, sockets.last().handoff(2))
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(2))
+        assertEquals(3, sockets.size)
+        assertEquals(2, service.screenOffProofs)
+        service.link!!.stop()
+        assertFalse(manager.networkCallbacks.contains(callback))
+        callback.onAvailable(wifi)
+        assertEquals(3, sockets.size)
+        sockets.clear()
+        assertNotEquals(run, start(service).handoff(0))
+        controller.destroy()
+    }
+
+    @Test fun monitorRefusesADifferentChannelAfterAuthentication() {
+        val controller = Robolectric.buildService(StandbyService::class.java).create()
+        val service = controller.get()
+        val socket = start(service)
+        socket.receive("challenge", "nonce" to nonce(), "channel" to nonce())
+        socket.receive("ready", "session" to nonce(), "key" to subscriber.key)
+        assertNull(service.link)
+        assertTrue(socket.closed)
+        controller.destroy()
     }
 
     private fun View.labels(): List<TextView> = when (this) {
