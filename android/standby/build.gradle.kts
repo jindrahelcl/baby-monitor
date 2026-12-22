@@ -5,13 +5,14 @@ plugins {
 android {
     namespace = "dev.babymonitor.standby"
     compileSdk = 37
+    buildFeatures { buildConfig = true }
     testOptions.unitTests.isIncludeAndroidResources = true
     defaultConfig {
         applicationId = "dev.babymonitor"
         minSdk = 26
         targetSdk = 37
-        versionCode = 10
-        versionName = "0.8"
+        versionCode = 11
+        versionName = "0.9"
     }
 }
 

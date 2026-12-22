@@ -50,6 +50,9 @@ class StandbyActivity : Activity() {
     private var removeBack: (() -> Unit)? = null
     private val store by lazy { Store(this) }
     private var identity: Identity? = null
+    private val updater by lazy { AppUpdate(applicationContext) }
+    private var checking = false
+    private var download: Pair<Config, String>? = null
     private var scan: Scan? = null
     private var service: StandbyService? = null
     private val link get() = service?.link
@@ -180,7 +183,7 @@ class StandbyActivity : Activity() {
             setCompoundDrawablesRelative(icon, null, null, null)
             compoundDrawablePadding = dp(12)
         }
-        text("v0.8   ·   Baby Monitor", 14)
+        if (live == null) text("v" + BuildConfig.VERSION_NAME, 14)
         val message = note.ifEmpty { if (scan == null) service?.result.orEmpty() else "" }
         if (message.isNotEmpty()) text(message, 16, warm, 20)
         if (service?.starting == true) {
@@ -194,8 +197,14 @@ class StandbyActivity : Activity() {
             text("Scanning uses the camera locally. Check the server name before you connect.", 14)
             return
         }
-        text(if (monitor) "MONITOR" else "SUBSCRIBER", 13, mint, 26)
-        text(config.host, 19, Color.WHITE, 4)
+        val monitorName = if (monitor || scan != null) "" else store.monitorName
+        text(if (monitor) "MONITOR" else "SUBSCRIBER", 13, mint, 20)
+        text(monitorName.ifEmpty { config.host }, 19, Color.WHITE, 4)
+        if (monitorName.isNotEmpty() && live == null) text(config.host, 14)
+        if (checking) {
+            text("Checking for updates on the Pi…", 17)
+            return
+        }
         if (live == null) {
             if (retry != null && scan == null) {
                 val microphone = service?.retryMicrophone == true
@@ -232,14 +241,39 @@ class StandbyActivity : Activity() {
                 scan = null
                 note = ""
                 render()
-            } else if (!monitor) action("Scan another invitation", false) { scanCode() }
+            } else {
+                if (!monitor) {
+                    action("Name this monitor", false) {
+                        editName("Monitor name", store.monitorName) { if (store.read() == config) store.monitorName = it }
+                    }
+                    action("Scan another invitation", false) { scanCode() }
+                }
+                val update = download?.takeIf { it.first == config }?.second
+                if (update == null) action("Check for updates", false) { checkUpdate(config) }
+                else {
+                    action("Install v$update") { installUpdate(config, update) }
+                    action("Dismiss update", false) {
+                        updater.discard()
+                        download = null
+                        note = ""
+                        render()
+                    }
+                }
+            }
             if (!monitor) reportButton()
             return
         }
-        text(live.status, 22, Color.WHITE, 18).apply {
+        val state = when (live.status) {
+            "Subscriber authenticated" -> "Monitor running"
+            "Monitor authenticated" -> "Monitor connected"
+            "Waiting for subscriber" -> if (live.audio.input != null) "Monitor running · Waiting for subscriber" else live.status
+            else -> live.status
+        }
+        text(state, 22, Color.WHITE, 18).apply {
             background = tile(panel)
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
+        if (live.versionNotice.isNotEmpty()) text(live.versionNotice, 14, warm)
         val audio = live.audio
         val detail = live.audioStatus
         if (detail.isNotEmpty()) text(detail, 18,
@@ -268,9 +302,12 @@ class StandbyActivity : Activity() {
             else {
                 when (audio.mode) {
                     SoundMode.IDLE -> {
-                        action("Listen") { live.select(SoundMode.LIVE) }
-                        action("Listen on sound", false) { live.select(SoundMode.AUTO) }
-                        action("Alert only", false) { live.select(SoundMode.NOTIFY) }
+                        val preferred = store.lastMode
+                        val modes = listOf(SoundMode.LIVE to "Listen", SoundMode.AUTO to "Listen on sound",
+                            SoundMode.NOTIFY to "Alert only").sortedBy { it.first != preferred }
+                        modes.forEachIndexed { index, (mode, title) ->
+                            action(title, index == 0) { live.select(mode) }
+                        }
                     }
                     SoundMode.NOTIFY -> {
                         text("One alert per event. Room audio stays on the monitor.", 14)
@@ -285,6 +322,9 @@ class StandbyActivity : Activity() {
                 text(if (audio.applying) "Waiting for monitor confirmation…" else audio.options.label(), 14)
                 action("Sound settings", false) { soundSettings(live) }
             }
+        }
+        if (!monitor && live.connected && audio.available) {
+            action("Listening volume · " + store.volume + "%", false) { volumeDialog(live) }
         }
         if (!monitor && !live.watch.ringing && (live.connected || live.watch.armed || live.watch.testing)) {
             showAlarm(live)
@@ -320,18 +360,10 @@ class StandbyActivity : Activity() {
                             subscriber.connected -> subscriber.summary
                             else -> "Offline"
                         }
-                        text("Subscriber $number · $state", 16, if (subscriber.approved) grey else warm, 20)
-                        code(subscriber.key)
-                        action("Revoke subscriber $number", false) {
-                            AlertDialog.Builder(this).setTitle("Revoke subscriber $number?")
-                                .setMessage("It will need a new invitation to connect again.")
-                                .setNegativeButton("Cancel", null)
-                                .setPositiveButton("Revoke") { _, _ ->
-                                    if (link === live && live.subscribers.any {
-                                        it.slot == subscriber.slot && it.key == subscriber.key
-                                    }) live.revoke(subscriber.slot)
-                                }.show()
-                        }
+                        val alias = if (subscriber.approved) store.name(subscriber.slot, subscriber.key) else ""
+                        val title = alias.ifEmpty { "Subscriber $number" }
+                        text("$title · $state", 17, if (subscriber.approved) grey else warm, 20)
+                        action("Manage $title", false) { manage(live, subscriber, title, alias) }
                     }
                 }
             }
@@ -340,9 +372,70 @@ class StandbyActivity : Activity() {
             code(live.localKey)
         }
         action(if (audio.input != null) "Stop monitor" else if (monitor) "Stop standby" else "Disconnect", false) { live.stop() }
-        text("Verified while screen off · ${service?.screenOffProofs ?: 0}", 14)
-        text("Reconnect attempts · ${live.reconnects}", 14)
         if (!monitor) reportButton()
+        action("Connection details", false) {
+            val info = listOf("App v" + BuildConfig.VERSION_NAME, config.host,
+                "Verified while screen off · ${service?.screenOffProofs ?: 0}",
+                "Reconnect attempts · ${live.reconnects}")
+            AlertDialog.Builder(this).setTitle("Connection details").setMessage(info.joinToString("\n"))
+                .setPositiveButton("Close", null).show()
+        }
+    }
+
+    private fun editName(title: String, current: String, save: (String) -> Unit) {
+        val name = EditText(this).apply {
+            hint = "Name on this phone"
+            setText(current)
+            setSingleLine()
+            filters = arrayOf(android.text.InputFilter.LengthFilter(32))
+            setSelectAllOnFocus(true)
+        }
+        AlertDialog.Builder(this).setTitle(title).setView(name).setNegativeButton("Cancel", null)
+            .setPositiveButton("Save") { _, _ ->
+                save(name.text.toString())
+                render()
+            }.show()
+    }
+
+    private fun manage(live: Link, device: SubscriberInfo, title: String, alias: String) {
+        fun stillHere() = link === live && live.subscribers.any { it.slot == device.slot && it.key == device.key }
+        val dialog = AlertDialog.Builder(this).setTitle(title)
+            .setMessage("Subscriber ${device.slot + 1} · " + fingerprint(device.key))
+            .setNegativeButton("Close", null)
+            .setNeutralButton("Revoke") { _, _ ->
+                AlertDialog.Builder(this).setTitle("Revoke $title?")
+                    .setMessage("This disconnects the device. It will need a new invitation to connect again.")
+                    .setNegativeButton("Cancel", null)
+                    .setPositiveButton("Revoke") { _, _ -> if (stillHere()) live.revoke(device.slot) }.show()
+            }
+        if (device.approved) dialog.setPositiveButton("Rename") { _, _ ->
+            editName("Subscriber name", alias) { if (stillHere()) store.rename(device.slot, device.key, it) }
+        }
+        dialog.show()
+    }
+
+    private fun volumeDialog(live: Link) {
+        val bar = SeekBar(this).apply {
+            min = 1
+            max = 100
+            progress = store.volume
+            contentDescription = "Listening volume"
+        }
+        fun title() = "Listening volume · ${bar.progress}%"
+        val dialog = AlertDialog.Builder(this).setTitle(title())
+            .setMessage("Alarm volume stays separate.").setView(bar)
+            .setPositiveButton("Done", null).show()
+        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(view: SeekBar, progress: Int, user: Boolean) {
+                if (user && link === live) {
+                    live.setVolume(progress)
+                    dialog.setTitle(title())
+                }
+            }
+            override fun onStartTrackingTouch(view: SeekBar) {}
+            override fun onStopTrackingTouch(view: SeekBar) {}
+        })
+        dialog.setOnDismissListener { render() }
     }
 
     private fun reportButton() {
@@ -566,7 +659,7 @@ class StandbyActivity : Activity() {
         }
         val battery = option("Monitor unplugged or battery at 20%", options.power)
         val recovered = option("One short cue after alarm recovery", options.recovery)
-        AlertDialog.Builder(this).setTitle("Loss alarm for this session")
+        AlertDialog.Builder(this).setTitle("Loss alarm settings")
             .setView(ScrollView(this).apply { addView(choices) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Apply") { _, _ ->
@@ -589,6 +682,50 @@ class StandbyActivity : Activity() {
             adjustViewBounds = true
             maxHeight = dp(310)
         }, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(16) })
+    }
+
+    private fun idle(config: Config) = service?.starting == false && link == null &&
+        scan == null && service?.retryConfig == null && store.read() == config
+
+    private fun checkUpdate(config: Config) {
+        if (checking || !idle(config)) return
+        checking = true
+        note = ""
+        render()
+        val updates = updater
+        kotlin.concurrent.thread(name = "app-update") {
+            val result = runCatching { updates.check(config, localIdentity()) }
+            runOnUiThread {
+                checking = false
+                if (isFinishing || isDestroyed || store.read() != config || link != null) return@runOnUiThread
+                val version = result.getOrNull()
+                download = version?.let { config to it }
+                note = when {
+                    result.isFailure -> "Could not verify an update. Check your connection and Pi version."
+                    version == null -> "No newer update is available on the Pi."
+                    else -> "Version $version is ready. Android will ask you to confirm installation."
+                }
+                render()
+            }
+        }
+    }
+
+    private fun installUpdate(config: Config, version: String) {
+        if (!idle(config) || download != (config to version)) return
+        try {
+            if (!packageManager.canRequestPackageInstalls()) {
+                note = "Allow updates from Baby Monitor, then come back and tap Install."
+                render()
+                startActivity(Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                    android.net.Uri.parse("package:$packageName")))
+            } else {
+                startActivity(updater.installer(version))
+            }
+        } catch (_: Exception) {
+            download = null
+            note = "Android could not open this update. Check for updates again."
+            render()
+        }
     }
 
     private fun begin(config: Config, microphone: Boolean, camera: Boolean = false) {

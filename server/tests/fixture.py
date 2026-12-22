@@ -38,6 +38,7 @@ if __name__ == "__main__":
         root = Path(state)
         db = root / "devices.sqlite3"
         ticket = Registry(db).issue()
+        (root / "update.apk").write_bytes(b"synthetic release")
         cert = certificate(root)
 
         class TestServer(uvicorn.Server):

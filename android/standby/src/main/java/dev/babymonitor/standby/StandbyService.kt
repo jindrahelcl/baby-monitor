@@ -258,7 +258,9 @@ class StandbyService : Service() {
     internal fun configure(options: AlarmOptions) {
         val current = link ?: return
         if (current.config.role != SUB) return
+        if (current.watch.armed || current.watch.testing) return
         current.watch.configure(options)
+        store.alarm = options
         nextCheck = 0L
         alarmProblem = ""
         publish()

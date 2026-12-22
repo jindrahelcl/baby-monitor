@@ -81,6 +81,17 @@ class StandbyServiceTest {
         return sockets.single()
     }
 
+    @Test fun incompatibleRelayStopsBeforeSendingCredentials() {
+        val controller = Robolectric.buildService(StandbyService::class.java).create()
+        val service = controller.get()
+        val socket = start(service, nonce())
+        socket.receive("challenge", "nonce" to nonce(), "protocol" to "2")
+        assertTrue(socket.sent.isEmpty())
+        assertNull(service.link)
+        assertTrue(service.result.contains("Incompatible"))
+        controller.destroy()
+    }
+
     private fun Socket.login(ticket: String = ""): String {
         receive("challenge", "nonce" to nonce())
         assertEquals(ticket, sent.single().getString("ticket"))
@@ -293,7 +304,11 @@ class StandbyServiceTest {
         Robolectric.buildActivity(StandbyActivity::class.java).setup().use {
             shadowOf(Looper.getMainLooper()).idle()
             val labels = it.get().window.decorView.labels()
-            assertTrue(labels.any { v -> v.text == "Verified while screen off · 65" })
+            assertFalse(labels.any { v -> v.text.startsWith("Verified while") })
+            labels.filterIsInstance<Button>().single { v -> v.text == "Connection details" }.performClick()
+            val dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+            assertTrue(shadowOf(dialog).message.toString().contains("Verified while screen off · 65"))
+            dialog.dismiss()
             labels.filterIsInstance<Button>().single { v -> v.text == "Stop standby" }.performClick()
         }
         assertNull(service.link)

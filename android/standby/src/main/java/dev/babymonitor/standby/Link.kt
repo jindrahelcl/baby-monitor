@@ -50,7 +50,7 @@ internal class Link(
     private val transport: WebSocket.Factory = standbyClient,
     private val proof: () -> Unit = {},
     input: Input? = null,
-    output: Output = Speaker(),
+    private val output: Output = Speaker(),
     private val unusedSetup: (Scan) -> Unit = {},
     val camera: VideoInput? = null,
     private val supply: (() -> String)? = null
@@ -80,7 +80,37 @@ internal class Link(
         get() = receiver.display
         set(value) { receiver.display = value }
 
-    val watch = LossWatch()
+    val watch = LossWatch().apply { if (!isMonitor) configure(store.alarm) }
+    init {
+        if (isMonitor) {
+            val settings = store.detector
+            peers.forEach { it.audio.shareOptions(settings) }
+        } else output.volume(store.volume)
+    }
+
+    fun setVolume(percent: Int) {
+        if (isMonitor) return
+        store.volume = percent
+        output.volume(store.volume)
+    }
+
+    private var relayRelease = ""
+    private var monitorRelease = ""
+    val versionNotice: String get() {
+        if (!challenged) return ""
+        val here = BuildConfig.VERSION_NAME
+        if (relayRelease != here) return if (relayRelease.isEmpty()) "Older Pi software. Update the Pi for all features."
+            else "Pi v$relayRelease · App v$here. Update both for all features."
+        if (!isMonitor && ready && monitorRelease != here)
+            return "Monitor version differs. Update both devices for all features."
+        if (peers.any { it.joined && it.release != here })
+            return "A subscriber uses a different version. Update its app or refresh its tab."
+        return ""
+    }
+
+    private fun release(msg: JSONObject, field: String) = msg.optString(field).takeIf {
+        it.matches(Regex("[0-9]{1,3}([.][0-9]{1,3}){1,2}"))
+    }.orEmpty()
     val report = SessionReport()
     private var reportsPower = false
     var power: MonitorPower? = null
@@ -242,7 +272,10 @@ internal class Link(
     }
 
     fun toggleListening() = select(if (audio.listening) SoundMode.IDLE else SoundMode.LIVE)
-    fun select(mode: SoundMode) = changeAudio { audio.select(mode) }
+    fun select(mode: SoundMode) = changeAudio {
+        audio.select(mode)
+        store.lastMode = mode
+    }
     fun settings(meter: Boolean, options: SoundOptions? = null) {
         if (audio.controls) changeAudio { audio.settings(meter, options) }
     }
@@ -282,6 +315,9 @@ internal class Link(
         val type = msg.getString("type")
         if (type == "challenge") {
             require(!challenged)
+            if (msg.optString("protocol", "1") != "1")
+                return end("Incompatible Pi version. Update the Pi and this app before connecting.")
+            relayRelease = release(msg, "release")
             challenged = true
             val n = checkedNonce(msg.getString("nonce"))
             val credential = ticket
@@ -299,7 +335,7 @@ internal class Link(
             val video = if (!isMonitor || camera != null) arrayOf("video" to VIDEO) else emptyArray()
             val battery = if (!isMonitor || supply != null && audio.input != null)
                 arrayOf("power" to POWER) else emptyArray()
-            if (!send("auth", "role" to config.role, "key" to id.key, "ticket" to credential,
+            if (!send("auth", "protocol" to "1", "release" to BuildConfig.VERSION_NAME, "role" to config.role, "key" to id.key, "ticket" to credential,
                 "signature" to id.sign("auth", config.role, n, credential), *continuity, *media, *slots, *video, *battery)) return
             status = "Verifying device…"
             return
@@ -321,7 +357,7 @@ internal class Link(
             mayRetry = true
             delaySeconds = 1
             status = when {
-                trusted.isEmpty() -> "Standby started"
+                trusted.isEmpty() -> if (audio.input == null) "Standby started" else "Monitor running"
                 subscribers.any { !it.approved } -> "Unexpected device. Revoke it before pairing."
                 else -> "Waiting for subscriber"
             }
@@ -363,6 +399,7 @@ internal class Link(
                         p.reset()
                         p.key = key
                         p.joined = true
+                        p.release = release(msg, "peerRelease")
                         p.audio.joined(audio.input != null && msg.optString("audio") == AUDIO, msg.optString("sound") == SOUND)
                         p.power = supply != null && p.audio.controls && msg.optString("power") == POWER
                         p.video = multi && pump != null && p.audio.controls && msg.optString("video") == VIDEO
@@ -439,6 +476,7 @@ internal class Link(
         p.proofAt = lastProof
         status = "Subscriber authenticated"
         if (options != p.audio.options) {
+            store.detector = p.audio.options
             for (other in peers) if (other !== p) other.audio.shareOptions(p.audio.options)
             update()
         }
@@ -461,6 +499,7 @@ internal class Link(
                 if (binding != null && audio.mode.events && !(enabled && sound))
                     return end("Sound detection unavailable. Check the monitor and reconnect.")
                 binding = next
+                monitorRelease = release(msg, "peerRelease")
                 audio.joined(enabled, sound)
                 reportsPower = enabled && sound && msg.optString("power") == POWER
                 receiver.joined(enabled && sound && msg.optString("video") == VIDEO)

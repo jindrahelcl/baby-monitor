@@ -1,6 +1,6 @@
 package dev.babymonitor.standby
 
-/** Session-only preferences. Levels are digital peaks in dBFS. */
+/** Shared detector settings. Levels are digital peaks in dBFS. */
 internal data class SoundOptions(val threshold: Int = -35, val minimum: Int = 400, val quiet: Int = 10) {
     init {
         require(threshold in -60..-5 && minimum in durations && quiet in tails)

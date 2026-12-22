@@ -140,7 +140,7 @@ class StandbyScreenTest {
         Store(app).save(Config(MONITOR, "monitor.example.com", phone().key))
         Robolectric.buildActivity(StandbyActivity::class.java).setup().use {
             val actions = it.get().window.decorView.flatten().filterIsInstance<Button>()
-            assertEquals(listOf("Start monitor", "Start with video", "Start standby"),
+            assertEquals(listOf("Start monitor", "Start with video", "Start standby", "Check for updates"),
                 actions.map { button -> button.text.toString() })
         }
     }

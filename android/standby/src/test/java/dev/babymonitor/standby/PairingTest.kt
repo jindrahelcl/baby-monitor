@@ -129,6 +129,9 @@ class PairingTest {
         assertFalse(old.copy(session = nonce()).resumes(old))
     }
 
+    private lateinit var updates: OkHttpClient
+    private lateinit var updateHost: String
+
     private fun withServer(test: (WebSocket.Factory, String) -> Unit) {
         val python = System.getenv("BM_TEST_PYTHON")
         assumeTrue("Set BM_TEST_PYTHON to the service venv interpreter", !python.isNullOrEmpty())
@@ -149,6 +152,8 @@ class PairingTest {
             val net = OkHttpClient.Builder().sslSocketFactory(tls.socketFactory, trust)
                 .proxy(Proxy.NO_PROXY).build()
             http = net
+            updates = net.newBuilder().followRedirects(false).followSslRedirects(false).build()
+            updateHost = "127.0.0.1:$port"
             val loopback = object : WebSocket.Factory {
                 override fun newWebSocket(request: Request, listener: WebSocketListener): WebSocket {
                     assertEquals("https", request.url.scheme)
@@ -185,6 +190,16 @@ class PairingTest {
         owner.approve()
         until { sub.connected }
         assertEquals(first.key, subStore.read()!!.owner)
+        assertEquals("", owner.versionNotice)
+        assertEquals("", sub.versionNotice)
+        val apk = java.io.File.createTempFile("update", ".part")
+        try {
+            assertTrue(AppUpdate.download(updates, updateHost, second, apk))
+            assertEquals("synthetic release", apk.readText())
+            assertThrows(java.io.IOException::class.java) {
+                AppUpdate.download(updates, updateHost, phone(), apk)
+            }
+        } finally { apk.delete() }
         assertEquals(second.key, monitorStore.trusted)
         assertFalse(owner.armAlarm())
         assertTrue(sub.armAlarm())
@@ -242,6 +257,7 @@ class PairingTest {
         returning.settings(true, SoundOptions(-24, 200, 2))
         until { !returning.audio.applying && returning.audio.options == SoundOptions(-24, 200, 2) }
         assertEquals(returning.audio.options, restarted.audio.options)
+        assertEquals(returning.audio.options, monitorStore.detector)
         returning.settings(false)
         returning.select(SoundMode.NOTIFY)
         until { restarted.audio.mode == SoundMode.NOTIFY }
@@ -268,6 +284,7 @@ class PairingTest {
         returning.select(SoundMode.IDLE)
         until { !mic.forwarding }
         assertFalse(returning.audio.expecting)
+        assertEquals(SoundMode.AUTO, subStore.lastMode)
         restarted.revoke()
         assertFalse(mic.forwarding)
         until { restarted.trusted.isEmpty() && subStore.read() == null }

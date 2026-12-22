@@ -11,6 +11,7 @@ internal data class SubscriberInfo(
 /** Each slot has a distinct approved identity, replay window and media grants. */
 internal class MonitorPeer(val slot: Int, val audio: LiveAudio) {
     var key = ""
+    var release = ""
     var joined = false
     var answered = ""
     val recent = java.util.ArrayDeque<String>()
@@ -21,6 +22,7 @@ internal class MonitorPeer(val slot: Int, val audio: LiveAudio) {
     var proofAt = 0L
 
     fun reset() {
+        release = ""
         joined = false
         proofAt = 0
         answered = ""

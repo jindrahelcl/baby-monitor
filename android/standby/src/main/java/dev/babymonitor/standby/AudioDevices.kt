@@ -132,15 +132,22 @@ internal class LocalMic(context: Context) : Input {
 
 internal interface Output {
     fun play(samples: ShortArray): Boolean
+    fun volume(percent: Int) {}
     fun close()
 }
 
 /** The subscriber uses the normal media output, with bounded non-blocking writes. */
 internal class Speaker : Output {
     private var track: AudioTrack? = null
+    private var gain = 1f
+
+    override fun volume(percent: Int) {
+        gain = percent.coerceIn(1, 100) / 100f
+        track?.setVolume(gain)
+    }
 
     override fun play(samples: ShortArray): Boolean {
-        val player = track ?: create().also { track = it; it.play() }
+        val player = track ?: create().also { track = it; it.setVolume(gain); it.play() }
         check(player.playState == AudioTrack.PLAYSTATE_PLAYING)
         val count = player.write(samples, 0, samples.size, AudioTrack.WRITE_NON_BLOCKING)
         check(count >= 0)
