@@ -7,7 +7,26 @@ import okhttp3.*
 import okio.ByteString
 import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+
+// If the process lookup fails, give Android's current default network one
+// chance to resolve the same name. Do not select another network or resolver.
+internal class StandbyDns(
+    private val system: Dns = Dns.SYSTEM,
+    private val current: (String) -> List<InetAddress>?
+) : Dns {
+    override fun lookup(hostname: String): List<InetAddress> = try {
+        system.lookup(hostname)
+    } catch (failure: UnknownHostException) {
+        try {
+            current(hostname)?.takeIf { it.isNotEmpty() } ?: throw failure
+        } catch (_: SecurityException) {
+            throw failure
+        }
+    }
+}
 
 internal val standbyClient by lazy {
     OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
@@ -31,7 +50,8 @@ internal class Link(
     private val transport: WebSocket.Factory = standbyClient,
     private val proof: () -> Unit = {},
     input: Input? = null,
-    output: Output = Speaker()
+    output: Output = Speaker(),
+    private val unusedSetup: (Scan) -> Unit = {}
 ) : WebSocketListener() {
     val audio = LiveAudio(input, output)
     val watch = LossWatch()
@@ -102,7 +122,7 @@ internal class Link(
             return lost("Could not open the secure connection.")
         }
         main.postDelayed({
-            if (!ready && inviteExpiry == 0L) lost("Connection timed out. Check the server and try again.")
+            if (!ready && inviteExpiry == 0L) lost("Connection timed out. Check the server and try again.", offline = true)
         }, 20000)
         main.postDelayed(::tick, 1000)
     }
@@ -482,9 +502,13 @@ internal class Link(
 
     // A monitor must be locally started. A subscriber must already have
     // verified the signed run. Never retry enrollment or replay a ticket.
-    private fun lost(message: String) {
+    private fun lost(message: String, offline: Boolean = false) {
         if (!running) return
-        if (!mayRetry) return end(message)
+        if (!mayRetry) {
+            // Only a local tap can try again, and only before auth was attempted.
+            if (offline && !challenged && ticket.isNotEmpty()) unusedSetup(Scan(config, ticket))
+            return end(message)
+        }
         detach(abort = true)
         val wait = delaySeconds
         delaySeconds = (wait * 2).coerceAtMost(30)
@@ -526,11 +550,12 @@ internal class Link(
             if (socket !== webSocket) return@post
             // Show only a category. Exception text can contain deployment details.
             lost(when (t) {
-                is java.net.UnknownHostException -> "Could not resolve the server name."
+                is UnknownHostException -> "Could not resolve the server name."
                 is javax.net.ssl.SSLException -> "Secure connection failed."
                 is java.net.SocketTimeoutException -> "Server timed out."
                 else -> "Cannot reach the server."
-            })
+            }, offline = t is UnknownHostException || t is java.net.SocketTimeoutException ||
+                t is java.net.ConnectException || t is java.net.NoRouteToHostException)
         }
     }
 }

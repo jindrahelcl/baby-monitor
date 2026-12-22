@@ -28,6 +28,8 @@ import org.robolectric.shadows.ShadowAudioTrack
 import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.shadows.ShadowPowerManager
 import java.io.IOException
+import java.net.InetAddress
+import java.net.UnknownHostException
 import java.time.Duration
 
 @RunWith(RobolectricTestRunner::class)
@@ -161,6 +163,98 @@ class StandbyServiceTest {
         is ViewGroup -> (0 until childCount).flatMap { getChildAt(it).labels() }
         is TextView -> listOf(this)
         else -> emptyList()
+    }
+
+    @Test fun failedLookupTriesOnlyTheSameNameOnTheCurrentNetwork() {
+        val lookups = mutableListOf<String>()
+        val address = InetAddress.getLoopbackAddress()
+        val system = object : okhttp3.Dns {
+            override fun lookup(hostname: String): List<InetAddress> {
+                lookups.add(hostname)
+                if (lookups.size == 1) throw UnknownHostException()
+                return listOf(address)
+            }
+        }
+        val dns = StandbyDns(system) { name -> lookups.add(name); listOf(address) }
+        assertEquals(listOf(address), dns.lookup(config.host))
+        assertEquals(listOf(config.host, config.host), lookups)
+        assertEquals(listOf(address), dns.lookup(config.host))
+        assertEquals(3, lookups.size)
+    }
+
+    @Test fun failedDnsKeepsTheScannedHostAndOnlyATapSendsTheUnusedCode() {
+        val controller = Robolectric.buildService(StandbyService::class.java).create()
+        val service = controller.get()
+        val app = shadowOf(service.application)
+        val scan = Scan.parse("BM1|monitor|relay.example.org|" + nonce(), owner.key)
+        service.start(scan.config, scan.ticket, owner, transport)
+        service.onStartCommand(app.nextStartedService, 0, 1)
+        val old = sockets.single()
+        assertEquals(scan.config.host, old.request().url.host)
+        app.setComponentNameAndServiceForBindService(ComponentName(service, StandbyService::class.java),
+            service.onBind(Intent()))
+        app.grantPermissions(android.Manifest.permission.POST_NOTIFICATIONS)
+        Robolectric.buildActivity(StandbyActivity::class.java).setup().use {
+            val main = shadowOf(Looper.getMainLooper())
+            main.idle()
+            old.listener.onFailure(old, UnknownHostException("private detail"), null)
+            main.idleFor(Duration.ofSeconds(25))
+            assertNull(Store(service).read())
+            assertNull(service.link)
+            assertFalse(ShadowPowerManager.getLatestWakeLock().isHeld)
+            assertEquals(1, sockets.size)
+            assertTrue(old.sent.isEmpty())
+            val labels = it.get().window.decorView.labels()
+            assertTrue(labels.any { v -> v.text == scan.config.host })
+            assertFalse(labels.any { v -> "private detail" in v.text || scan.ticket in v.text })
+            labels.filterIsInstance<Button>().single { v -> v.text == "Retry" }.performClick()
+            val command = generateSequence { app.nextStartedService }.first { cmd -> cmd.action == StandbyService.START }
+            assertNull(command.extras)
+            service.onStartCommand(command, 0, 2)
+            assertNull(service.retryConfig)
+            assertEquals(2, sockets.size)
+            val fresh = sockets.last()
+            assertEquals(old.request().url, fresh.request().url)
+            old.receive("challenge", "nonce" to nonce())
+            assertTrue(old.sent.isEmpty())
+            fresh.login(scan.ticket)
+            assertEquals(scan.config, Store(service).read())
+            service.link!!.stop()
+        }
+        controller.destroy()
+    }
+
+    @Test fun retryCannotExtendSetupOrRepeatAuthentication() {
+        val controller = Robolectric.buildService(StandbyService::class.java).create()
+        val service = controller.get()
+        val main = shadowOf(Looper.getMainLooper())
+        fun failDns(socket: Socket) {
+            socket.listener.onFailure(socket, UnknownHostException(), null)
+            main.idle()
+        }
+        failDns(start(service, nonce()))
+        main.idleFor(Duration.ofMinutes(4))
+        service.retrySetup()
+        service.onStartCommand(shadowOf(service.application).nextStartedService, 0, 2)
+        failDns(sockets.last())
+        assertEquals(config, service.retryConfig)
+        main.idleFor(Duration.ofSeconds(61))
+        assertNull(service.retryConfig)
+        service.retrySetup()
+        assertFalse(service.starting)
+        sockets.clear()
+        val sent = start(service, nonce())
+        sent.receive("challenge", "nonce" to nonce())
+        failDns(sent)
+        assertNull(service.retryConfig)
+        assertNull(Store(service).read())
+        sockets.clear()
+        failDns(start(service, nonce()))
+        service.discardRetry()
+        service.retrySetup()
+        assertFalse(service.starting)
+        assertNull(service.retryConfig)
+        controller.destroy()
     }
 
     @Test fun lockAndRecreateActivityWithoutInterruptingTheLink() {

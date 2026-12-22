@@ -145,7 +145,8 @@ class StandbyActivity : Activity() {
     private fun render() {
         if (isFinishing || isDestroyed) return
         val live = link
-        val config = live?.config ?: scan?.config ?: store.read()
+        val retry = service?.retryConfig
+        val config = live?.config ?: scan?.config ?: retry ?: store.read()
         val monitor = config?.role == MONITOR
         body.removeCallbacks(refreshMeter)
         meter = null
@@ -157,7 +158,7 @@ class StandbyActivity : Activity() {
             setCompoundDrawablesRelative(icon, null, null, null)
             compoundDrawablePadding = dp(12)
         }
-        text("v0.6   ·   Sound detection test", 14)
+        text("v0.6.1   ·   Sound detection test", 14)
         val message = note.ifEmpty { if (scan == null) service?.result.orEmpty() else "" }
         if (message.isNotEmpty()) text(message, 16, warm, 20)
         if (service?.starting == true) {
@@ -174,6 +175,19 @@ class StandbyActivity : Activity() {
         text(if (monitor) "MONITOR" else "SUBSCRIBER", 13, mint, 26)
         text(config.host, 19, Color.WHITE, 4)
         if (live == null) {
+            if (retry != null && scan == null) {
+                val microphone = service?.retryMicrophone == true
+                text("Setup paused", 22, Color.WHITE, 24)
+                text(if (microphone) "Microphone off. Retry will turn it back on and use the same code."
+                    else "Check your connection, then retry with the same code.")
+                action("Retry") { begin(config, microphone) }
+                action("Cancel", false) {
+                    service?.discardRetry()
+                    note = ""
+                    render()
+                }
+                return
+            }
             text(if (scan != null) "Check this server" else "Disconnected", 22, Color.WHITE, 24)
             if (scan != null) {
                 text("Continue only if this is your own server and the code came from a trusted screen.")
@@ -446,8 +460,14 @@ class StandbyActivity : Activity() {
     private fun connect(config: Config, microphone: Boolean) {
         try {
             val host = service ?: error("Service unavailable")
-            val id = identity ?: localIdentity().also { identity = it }
-            host.start(config, scan?.ticket.orEmpty(), id, microphone = microphone)
+            if (scan == null && host.retryConfig == config) {
+                host.retrySetup()
+            } else {
+                // Permission dialogs can outlive a pending code.
+                if (scan == null && store.read() != config) return render()
+                val id = identity ?: localIdentity().also { identity = it }
+                host.start(config, scan?.ticket.orEmpty(), id, microphone = microphone)
+            }
             scan = null
             note = ""
         } catch (_: Exception) {

@@ -30,6 +30,12 @@ class StandbyService : Service() {
     private val power by lazy { getSystemService(PowerManager::class.java)!! }
     private val notifications by lazy { getSystemService(NotificationManager::class.java)!! }
     private val connectivity by lazy { getSystemService(ConnectivityManager::class.java) }
+    private val client by lazy {
+        val manager = connectivity
+        standbyClient.newBuilder().dns(StandbyDns { name ->
+            manager?.activeNetwork?.getAllByName(name)?.toList()
+        }).build()
+    }
     private var networkObserver: ConnectivityManager.NetworkCallback? = null
     private val store by lazy { Store(this) }
     private var wake: PowerManager.WakeLock? = null
@@ -59,11 +65,36 @@ class StandbyService : Service() {
     private var pending: Link? = null
     internal val starting get() = pending != null
 
-    internal fun start(config: Config, ticket: String, id: Identity, transport: WebSocket.Factory = standbyClient,
-                       microphone: Boolean = false, alarmOutput: AlarmOutput? = null) {
+    // Keep an unused code only while the UI is bound. The server enforces the
+    // original expiry, which can be earlier than this local retention limit.
+    private class Retry(val config: Config, val microphone: Boolean, val until: Long, val start: () -> Unit)
+    private var retry: Retry? = null
+    private val expireRetry = Runnable {
+        discardRetry()
+        result = "Setup timed out. Scan a new code."
+        observer?.invoke()
+    }
+    internal val retryConfig get() = retry?.config
+    internal val retryMicrophone get() = retry?.microphone == true
+
+    internal fun retrySetup() {
+        val saved = retry ?: return
+        if (SystemClock.elapsedRealtime() >= saved.until) return expireRetry.run()
+        saved.start()
+    }
+
+    internal fun discardRetry() {
+        main.removeCallbacks(expireRetry)
+        retry = null
+        result = ""
+    }
+
+    internal fun start(config: Config, ticket: String, id: Identity, transport: WebSocket.Factory = client,
+                       microphone: Boolean = false, alarmOutput: AlarmOutput? = null,
+                       until: Long = SystemClock.elapsedRealtime() + if (config.role == MONITOR) 300_000L else 120_000L) {
         require(!microphone || config.role == MONITOR)
         if (link != null || starting) return
-        result = ""
+        discardRetry()
         output = if (config.role == SUB) alarmOutput ?: AlarmPulse(this) else null
         settings = ""
         alarmProblem = ""
@@ -74,7 +105,12 @@ class StandbyService : Service() {
         screenOffProofs = 0
         pending = Link(config, ticket, id, store, ::publish, ::finish, transport,
             proof = { if (!power.isInteractive) screenOffProofs++ },
-            input = if (microphone) LocalMic(this) else null)
+            input = if (microphone) LocalMic(this) else null,
+            unusedSetup = { scan ->
+                retry = Retry(scan.config, microphone, until) {
+                    start(scan.config, scan.ticket, id, transport, microphone, until = until)
+                }
+            })
         try {
             startForegroundService(Intent(this, StandbyService::class.java).setAction(START))
         } catch (e: RuntimeException) {
@@ -92,6 +128,7 @@ class StandbyService : Service() {
         }
         if (intent?.action == STOP) {
             pending = null
+            discardRetry()
             link?.stop() ?: stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -316,6 +353,7 @@ class StandbyService : Service() {
         result = message
         link = null
         release()
+        retry?.let { main.postDelayed(expireRetry, (it.until - SystemClock.elapsedRealtime()).coerceAtLeast(0L)) }
         stopForeground(STOP_FOREGROUND_REMOVE)
         stopSelf()
         observer?.invoke()
@@ -335,6 +373,7 @@ class StandbyService : Service() {
     override fun onDestroy() {
         observer = null
         pending = null
+        discardRetry()
         link?.stop()
         release()
         super.onDestroy()
