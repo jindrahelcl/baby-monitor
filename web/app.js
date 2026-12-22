@@ -68,7 +68,9 @@ function alarmPanel(value) {
   if (el("alarm-state").textContent !== state) el("alarm-state").textContent = state;
   el("loss").classList.toggle("alarm-warning", !!value?.warning);
   el("silence").hidden = !value?.ringing;
+  if (value && !el("delay").disabled) el("alarm-choices").open = false;
   el("delay").disabled = !!value;
+  el("power-alert").disabled = el("recovery-alert").disabled = !!value;
   const title = value ? "Turn off alarm" : "Test & arm alarm";
   if (el("arm").textContent !== title) el("arm").textContent = title;
   el("loss").hidden = !value && document.body.dataset.panel !== "metrics";
@@ -78,6 +80,12 @@ function connect(device, ticket = "") {
   view("pending", "Connecting", "Connecting…", "Waiting for the monitor.", "Cancel");
   const current = ++generation;
   let longest = 0;
+  el("session-report").hidden = true;
+  el("session-report").open = false;
+  el("alarm-choices").open = false;
+  el("power-choice").hidden = el("monitor-power").hidden = true;
+  el("power-alert").checked = true;
+  el("recovery-alert").checked = false;
   alarmPanel(null);
   el("tuning").open = false;
   el("confirmation").textContent = "";
@@ -95,7 +103,17 @@ function connect(device, ticket = "") {
       if (state === "frame") value?.close();
       return;
     }
-    if (state === "waiting") {
+    if (state === "report") {
+      el("session-report").hidden = false;
+      setText("session-totals", value);
+    } else if (state === "power") {
+      el("power-choice").hidden = el("monitor-power").hidden = !value;
+      if (value) {
+        const label = value.plugged ? "Plugged in" : value.low ? "Low battery" : "Unplugged";
+        setText("monitor-power", "Monitor battery " + value.percent + "% · " + label);
+        el("monitor-power").classList.toggle("low", value.low);
+      }
+    } else if (state === "waiting") {
       view("comparison", "Pairing", "Compare both screens",
         "Check all four groups on the phone. If they match, tap Codes match · Approve. Otherwise tap Reject.", "Cancel");
       el("fingerprint").textContent = device.fingerprint;
@@ -120,6 +138,7 @@ function connect(device, ticket = "") {
     } else if (state === "alarmError") {
       notice("Couldn’t start the alarm. Check this tab’s sound settings.");
     } else if (state === "unconfirmed") {
+      el("monitor-power").hidden = true;
       hideVideo();
       el("tuning").open = false;
       document.body.dataset.panel = "interrupted";
@@ -158,6 +177,7 @@ function connect(device, ticket = "") {
       el("level").hidden = !value.sound.expecting || warning;
       el("level").value = Math.max(0, 60 + 20 * Math.log10(Math.max(.001, level)));
     } else if (state === "retrying") {
+      el("monitor-power").hidden = true;
       hideVideo();
       el("tuning").open = false;
       el("audio").hidden = true;
@@ -172,6 +192,7 @@ function connect(device, ticket = "") {
       recordGap(value);
       el("age").textContent = value < 1000 ? "Just now" : Math.floor(value / 1000) + " s ago";
       if (value >= warningMs && document.body.dataset.panel === "metrics") {
+        el("monitor-power").hidden = true;
         hideVideo();
         el("audio").hidden = true;
         el("tuning").open = false;
@@ -241,7 +262,11 @@ el("scan").onclick = () => {
 el("arm").onclick = async () => {
   notice();
   el("arm").disabled = true;
-  try { await link?.toggleAlarm(Number(el("delay").value)); }
+  try {
+    await link?.toggleAlarm(Number(el("delay").value), {
+      power: el("power-alert").checked, recovery: el("recovery-alert").checked,
+    });
+  }
   finally { el("arm").disabled = false; }
 };
 el("silence").onclick = () => link?.acknowledge();

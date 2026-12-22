@@ -95,6 +95,7 @@
             <span id="watch-label">Watch video</span>
           </button>
           <p id="camera-warning" role="status" hidden></p>
+          <p id="monitor-power" role="status" hidden></p>
           <div id="loss">
             <div class="alarm-row">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7 7 0 0 1 14 0v3l2 4H3l2-4zm5 10q2 2 4 0M12 1v2"/></svg>
@@ -106,6 +107,11 @@
                 <option value="60">60 s</option>
               </select>
             </div>
+            <details id="alarm-choices">
+              <summary>Alarm settings</summary>
+              <label id="power-choice" hidden><input id="power-alert" type="checkbox" checked> Monitor unplugged or battery at 20%</label>
+              <label><input id="recovery-alert" type="checkbox"> One short cue after alarm recovery</label>
+            </details>
             <div class="alarm-actions">
               <button id="silence" hidden>Silence alarm</button>
               <button id="arm" class="outline">Test &amp; arm alarm</button>
@@ -122,6 +128,10 @@
           <button id="connect">Connect</button>
           <button id="forget" class="text">Forget this browser</button>
         </section>
+        <details id="session-report" hidden>
+          <summary>Session report</summary>
+          <p id="session-totals"></p>
+        </details>
         <button id="cancel" class="outline" hidden>Cancel</button>
       </div>
       <div class="picture">
@@ -160,7 +170,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>
         <b id="host"></b>
       </span>
-      <span>v0.7 · Keep this tab awake for alerts</span>
+      <span>v0.8 · Keep this tab awake for alerts</span>
     </footer>
   </div>
 </body>

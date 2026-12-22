@@ -423,6 +423,8 @@ async def video_check(page, start, open_socket, owner, key):
     await page.click("#connect")
     joined = await read(phone, "joined")
     assert joined["key"] == key and joined["slot"] == "0" and joined["video"] == "jpg1"
+    assert joined["power"] == "battery1"
+    supply = "71,1"
     permit = ""
     report = "-35,400,10,0,0,0,-96"
 
@@ -450,9 +452,9 @@ async def video_check(page, start, open_socket, owner, key):
             assert listen != watch
         permit = nonce()
         await send(phone, "reply", slot="0", nonce=n, permit=permit, mic="ok", source=source,
-                   sound=report, camera=state, image=image,
+                   sound=report, camera=state, image=image, power=supply,
                    signature=owner.sign("reply", session, n, listen, "ok", permit, source,
-                                        choice, report, watch, state, image))
+                                        choice, report, watch, state, image, supply))
         if not matches:
             return await exchange(camera, listening, retry=False)
         if listen:
@@ -492,6 +494,7 @@ async def video_check(page, start, open_socket, owner, key):
             await expect(page.locator("#pip")).to_have_attribute("aria-pressed", "true")
 
     await exchange()
+    await expect(page.locator("#monitor-power")).to_have_text("Monitor battery 71% · Plugged in")
     await expect(page.locator("#viewer")).to_be_hidden()
     await page.click("#watch")
     _, video = await exchange("starting")
@@ -517,18 +520,29 @@ async def video_check(page, start, open_socket, owner, key):
     await expect(status).to_have_text("Live video")
     await page.click("#arm")
     await expect(page.locator("#alarm-state")).to_have_text("Alarm armed")
-    await page.evaluate("window.played.length = 0")
+    await page.click("#alarm-choices summary")
+    await expect(page.locator("#power-alert")).to_be_disabled()
+    await page.evaluate("window.played.length = window.tones.length = 0")
+    supply = "69,0"
     await page.click("#listen")
     _, video = await exchange("ok", listening=True)
     await frame(video)
     await wait_for_audio(page, "played", 1)
     await expect(status).to_have_text("Live video")
+    await expect(page.locator("#monitor-power")).to_have_text("Monitor battery 69% · Unplugged")
+    await expect(page.locator("#power-alert")).to_be_visible()
+    await page.click("#alarm-choices summary")
+    assert await page.evaluate("window.tones") == [740, 988]
     await exchange("error", listening=True)
     await expect(status).to_have_text("Camera unavailable")
+    assert await page.evaluate("window.tones") == [740, 988]
+    supply = "20,0"
     assert await red() < 30
     await expect(page.locator("#alarm-state")).to_contain_text("Alarm armed")
     await page.click("#stop-video")
     await exchange(listening=True)
+    await expect(page.locator("#monitor-power")).to_have_text("Monitor battery 20% · Low battery")
+    assert await page.evaluate("window.tones") == [740, 988, 740, 988]
     await expect(page.locator("#viewer")).to_be_hidden()
     await page.click("#watch")
     _, video = await exchange("ok", listening=True)
@@ -561,6 +575,8 @@ async def video_check(page, start, open_socket, owner, key):
     assert await red() < 30
     await send(phone, "stop", nonce=last, signature=owner.sign("close", "ended", session, last))
     await expect(page.locator("#notice")).to_contain_text("Monitor stopped")
+    await page.click("#session-report summary")
+    await expect(page.locator("#session-totals")).to_contain_text("Charger removals · 1")
     await phone.close()
 
 
@@ -583,7 +599,7 @@ async def exercise(tmp, browser, restart_relay):
         if sound:
             auth["sound"] = "gate1"
         if video:
-            auth.update(video="jpg1", multi="2")
+            auth.update(video="jpg1", multi="2", power="battery1")
         await send(phone, "auth", **auth)
         return phone, (await read(phone, "ready"))["session"]
 
@@ -668,6 +684,8 @@ async def exercise(tmp, browser, restart_relay):
     await page.click("#arm")
     await expect(page.locator("#alarm-state")).to_have_text("Loss alarm off")
     assert float((await page.locator("#gap").inner_text()).split()[0]) >= 12
+    await expect(page.locator("#session-totals")).to_contain_text("Loss alarms attempted · 1")
+    await expect(page.locator("#session-totals")).to_contain_text("Overdue without an alarm attempt · 0")
 
     # Wi-Fi disappears. The first automatic browser retry happens before
     # the monitor has a working data connection. Leave the tab untouched.

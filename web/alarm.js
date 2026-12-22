@@ -6,7 +6,7 @@ export class LossAlarm {
     this.armed = false;
   }
 
-  async arm(seconds, proof, microphone) {
+  async arm(seconds, proof, microphone, { power = true, recovery = false } = {}) {
     if (this.armed || ![10, 15, 30, 60].includes(seconds)) return;
     const context = this.context = new AudioContext();
     try {
@@ -15,6 +15,9 @@ export class LossAlarm {
       if (context.state !== "running") throw new Error();
       this.delay = seconds * 1000;
       this.mic = microphone;
+      this.powerCue = power;
+      this.recoveryCue = recovery;
+      this.attempted = false;
       this.lastReply = proof;
       this.lastAudio = null;
       this.since = null;
@@ -29,10 +32,15 @@ export class LossAlarm {
     }
   }
 
-  pulse() {
+  cue(short = false) {
+    if (!this.armed || this.ringing || this.context?.state !== "running") return;
+    try { this.pulse(short); } catch { this.blocked = true; }
+  }
+
+  pulse(short = false) {
     const ctx = this.context;
     const start = ctx.currentTime + .02;
-    for (const [offset, hz] of [[0, 740], [.4, 988]]) {
+    for (const [offset, hz] of (short ? [[0, 740]] : [[0, 740], [.4, 988]])) {
       const t = start + offset;
       const oscillator = ctx.createOscillator();
       const gain = ctx.createGain();
@@ -99,6 +107,7 @@ export class LossAlarm {
       }
       this.since = null;
       this.reason = "";
+      this.attempted = false;
       this.acknowledged = false;
       this.next = 0;
     } else {
@@ -112,6 +121,7 @@ export class LossAlarm {
         this.ringing = true;
         if (now >= this.next && this.context.state === "running") {
           this.next = now + 3500;
+          this.attempted = true;
           try { this.pulse(); } catch { this.blocked = true; }
         }
       }

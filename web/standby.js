@@ -2,6 +2,7 @@ import { encode, decode, message, requireValid } from "./wire.js";
 import { Listener, micStates } from "./audio.js";
 import { Sound } from "./sound.js";
 import { LossAlarm } from "./alarm.js";
+import { monitorPower, powerFormat, SessionReport } from "./session.js";
 import { videoFormat, Watcher } from "./video.js";
 
 const algorithm = { name: "ECDSA", namedCurve: "P-256" };
@@ -80,6 +81,7 @@ export class Link {
     this.viewer = new Watcher(frame => this.update("frame", frame));
     this.sound = new Sound();
     this.alarm = new LossAlarm();
+    this.report = new SessionReport();
     this.open(ticket);
     this.timer = setInterval(() => this.tick(), 250);
   }
@@ -93,6 +95,11 @@ export class Link {
         this.backoff = 1000;
       }
       this.update(state, value);
+      if (state === "connected") {
+        this.observeAlarm(Date.now());
+        if (this.report.power(this.attempt.supply) && this.alarm.powerCue) this.alarm.cue();
+        this.update("power", this.attempt.supply);
+      }
     }, reason => this.finish(reason));
   }
 
@@ -118,6 +125,7 @@ export class Link {
       return;
     }
     this.closed = true;
+    if (this.report.checks) this.update("report", this.report.summary(Date.now(), this.retries, this.sound.alerts));
     this.alarm.stop();
     this.listener.stop();
     clearInterval(this.timer);
@@ -130,17 +138,18 @@ export class Link {
     else this.finish("disconnected");
   }
 
-  async toggleAlarm(seconds) {
+  async toggleAlarm(seconds, options) {
     if (this.alarm.armed) {
       this.alarm.stop();
       if (this.terminal) return this.close();
+      this.report.observe(Date.now(), this.attempt?.proof, this.alarm);
       this.update("alarm", null);
       return;
     }
     const attempt = this.attempt;
     if (!attempt?.proof || Date.now() - attempt.proof >= warningMs) return;
     try {
-      await this.alarm.arm(seconds, attempt.proof, attempt.audio);
+      await this.alarm.arm(seconds, attempt.proof, attempt.audio, options);
       if (!this.closed) this.observeAlarm(Date.now());
     } catch {
       if (!this.closed) this.update("alarmError");
@@ -148,10 +157,16 @@ export class Link {
   }
 
   observeAlarm(now) {
-    if (!this.alarm.armed) return;
-    const { last } = this.listener;
-    this.update("alarm", this.alarm.observe(now, this.attempt?.proof, this.attempt?.mic,
-      this.sound.expecting, last, this.terminal));
+    const proof = this.attempt?.proof;
+    if (this.alarm.armed) {
+      this.update("alarm", this.alarm.observe(now, proof, this.attempt?.mic,
+        this.sound.expecting, this.listener.last, this.terminal));
+    }
+    this.report.observe(now, proof, this.alarm);
+    if (this.report.checks && (!this.nextReport || now >= this.nextReport)) {
+      this.nextReport = now + 1000;
+      this.update("report", this.report.summary(now, this.retries, this.sound.alerts));
+    }
   }
 
   acknowledge() {
@@ -287,6 +302,7 @@ class Attempt {
       this.ticket = "";
       this.state = ticket ? "pairing" : "returning";
       const auth = { role: "subscriber", key: this.device.key, ticket, audio: "ima1", sound: "gate1" };
+      auth.power = powerFormat;
       if (typeof createImageBitmap === "function") auth.video = videoFormat;
       if (this.expectedSession) auth.resume = "1";
       return this.send("auth", auth, "subscriber", msg.nonce, ticket);
@@ -306,6 +322,7 @@ class Attempt {
       this.audio = msg.audio === "ima1";
       const controls = this.audio && msg.sound === "gate1";
       this.video = controls && msg.video === videoFormat;
+      this.power = controls && msg.power === powerFormat;
       if (!this.video) this.viewer.stop();
       if (this.expectedSession && !controls && ["notify", "auto"].includes(this.sound.mode))
         return this.close("unavailable");
@@ -358,6 +375,7 @@ class Attempt {
         }
         fields.push(this.watch, msg.camera, msg.image);
       }
+      if (this.power) fields.push(msg.power);
     }
     const valid = await crypto.subtle.verify(signing, this.device.monitor, decode(msg.signature, 64),
       message("reply", this.session, this.pending, ...fields));
@@ -380,6 +398,7 @@ class Attempt {
       await this.listener.accept(this.session, this.pending, this.requested, msg.source, this.sent);
       if (this.closed) return;
       this.mic = msg.mic;
+      if (this.power) this.supply = monitorPower(msg.power);
       if (this.sound.enabled) this.sound.receive(this.listener, msg.sound, this.granted);
       if (this.video)
         this.viewer.accept(this.session, this.pending, this.watch, msg.camera, msg.image, this.sent);
