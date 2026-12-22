@@ -18,6 +18,7 @@ INVITATION_TTL = 120
 AUDIO = "ima1"
 SOUND = "gate1"
 VIDEO = "jpg1"
+POWER = "battery1"
 FRAME_SIZE = 348
 LEASE = 5
 MIC_STATES = {"ok", "unchecked", "starting", "muted", "stalled", "error"}
@@ -172,6 +173,7 @@ class Viewer:
         self.audio = owner.audio and ws.state.audio
         self.sound = self.audio and owner.sound and ws.state.sound
         self.video = self.sound and owner.video and ws.state.video
+        self.power = self.sound and getattr(owner, "power", False) and getattr(ws.state, "power", False)
         self.rates = Rates()
         self.pending_probe = None
         self.request = self.granted = self.answered = ""
@@ -370,6 +372,12 @@ class Viewer:
                     public_key(image)
                 details.update(camera=camera, image=image)
                 extra += (self.watch, camera, image)
+            if self.power:
+                power = field(msg, "power")
+                if power != "unknown" and not re.fullmatch(r"(?:0|[1-9][0-9]?|100),[01]", power):
+                    raise ValueError
+                details["power"] = power
+                extra += (power,)
             verify(self.session.key, signature, "reply", self.session.id, challenge,
                    self.listen, state, permit, source, *extra)
             self.sending = not self.sound or accepts_audio(self.request, report)
@@ -565,6 +573,8 @@ class Session:
             capability["sound"] = SOUND
         if peer.video:
             capability["video"] = VIDEO
+        if peer.power:
+            capability["power"] = POWER
         # The owner must see joined before a fast subscriber's first probe.
         await self.notify("joined", slot, viewer=peer, key=peer.key, **capability)
         if self.peers[slot] is peer:
@@ -642,6 +652,7 @@ def create_app(path=None):
             ws.state.sound = auth.get("sound") == SOUND
             ws.state.video = auth.get("video") == VIDEO and ws.state.audio and ws.state.sound
             ws.state.multi = auth.get("multi") == "2"
+            ws.state.power = auth.get("power") == POWER
             if role == "monitor":
                 run = MonitorRun.check(auth, key, channel)
                 previous = active

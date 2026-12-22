@@ -609,9 +609,11 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             db.execute("UPDATE devices SET owner=NULL, subscriber=NULL WHERE id=1")
         self.assertEqual(registry.subscribers(), (None, None))
 
-    async def multi_monitor(self, ticket="", run=None, sequence=0, media=True):
+    async def multi_monitor(self, ticket="", run=None, sequence=0, media=True, power=False):
         mon, challenge = await self.handshake()
         capabilities = dict(audio="ima1", sound="gate1", video="jpg1") if media else {}
+        if power:
+            capabilities["power"] = "battery1"
         await send(mon, "auth", **self.owner.monitor_auth(challenge, run or nonce(), sequence, ticket),
                    multi="2", **capabilities)
         ready = await read(mon, "ready")
@@ -824,6 +826,64 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             await new.send(bytes([slot]) + self.fragment())
             await new.send(bytes([slot]) + bytes(348))
             await self.grant(new, ws, slot)
+
+    async def test_restart_with_active_streams_requires_fresh_grants_for_both_viewers(self):
+        mon, first, second = await self.dual()
+        for slot, sub in enumerate((first, second)):
+            permit = await self.grant(mon, sub, slot)
+            await self.grant(mon, sub, slot, permit, Phone().key, Phone().key)
+        # Terminate the live worker with the sockets open, like a Pi restart.
+        old = self.session
+        self.server.should_exit = True
+        await asyncio.wait_for(self.task, 5)
+        for ws in (first, second, mon):
+            await self.denied(ws)
+        await self.start_server()
+        for phone in self.devices:
+            ws, challenge = await self.open()
+            await send(ws, "auth", **phone.auth("subscriber", challenge), resume="1", audio="ima1")
+            await self.denied(ws)
+            self.assertEqual(ws.close_code, 1013)
+        mon = await self.multi_monitor(run=self.run_id, sequence=1)
+        self.assertNotEqual(old, self.session)
+        for slot in (1, 0):
+            sub = await self.video_join(mon, slot)
+            await mon.send(bytes([slot]) + self.fragment())
+            await mon.send(bytes([slot]) + bytes(348))
+            permit = await self.grant(mon, sub, slot)
+            await self.grant(mon, sub, slot, permit, Phone().key, Phone().key)
+            await mon.send(bytes([slot]) + bytes(348))
+            self.assertEqual(await asyncio.wait_for(sub.recv(), 3), bytes(348))
+
+    async def test_power_needs_negotiation_and_a_signed_in_range_value(self):
+        self.devices = self.sub, Phone()
+        self.db.authenticate_owner(self.owner.key, self.db.issue())
+        for slot, device in enumerate(self.devices):
+            self.db.trust(device.key, slot)
+        for actual, signed in [("101,0", "101,0"), ("40,0", "40,1")]:
+            mon = await self.multi_monitor(power=True)
+            older = await self.video_join(mon, 1)
+            await self.grant(mon, older, 1)
+            sub, challenge = await self.open()
+            await send(sub, "auth", **self.sub.auth("subscriber", challenge),
+                       audio="ima1", sound="gate1", video="jpg1", power="battery1")
+            for ws in (mon, sub):
+                self.assertEqual((await read(ws, "joined"))["power"], "battery1")
+            permit = ""
+            for power in ("unknown", "75,1", "20,0", actual):
+                probe = await self.video_probe(mon, sub, 0, permit)
+                permit = nonce()
+                report = "-35,400,10,0,0,0,-96"
+                n = probe["nonce"]
+                sig = self.owner.sign("reply", self.session, n, "", "ok", permit, "",
+                                      "idle,0", report, "", "idle", "", signed if power == actual else power)
+                await send(mon, "reply", nonce=n, slot="0", permit=permit, source="", mic="ok",
+                           sound=report, camera="idle", image="", power=power, signature=sig)
+                if power == actual:
+                    await self.denied(sub)
+                    await self.denied(mon)
+                else:
+                    self.assertEqual((await read(sub, "reply"))["power"], power)
 
     async def test_blocked_video_never_stalls_the_other_viewer_or_floods_warnings(self):
         from standby import WebSocket
