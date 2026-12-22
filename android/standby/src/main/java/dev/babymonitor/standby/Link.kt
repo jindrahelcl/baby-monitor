@@ -7,7 +7,7 @@ import okhttp3.*
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
-private val client by lazy {
+internal val standbyClient by lazy {
     OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
         .pingInterval(15, TimeUnit.SECONDS).build()
 }
@@ -26,7 +26,8 @@ internal class Link(
     private val store: Store,
     private val update: () -> Unit,
     private val finished: (String) -> Unit,
-    private val transport: WebSocket.Factory = client
+    private val transport: WebSocket.Factory = standbyClient,
+    private val proof: () -> Unit = {}
 ) : WebSocketListener() {
     private val main = Handler(Looper.getMainLooper())
     private var socket: WebSocket? = null
@@ -38,6 +39,12 @@ internal class Link(
     private var lastProof = 0L
     private var inviteExpiry = 0L
     private val isMonitor = config.role == MONITOR
+    private var running = false
+    private var mayRetry = false
+    private var delaySeconds = 1
+    var reconnects = 0
+        private set
+    val localKey get() = id.key
     var qr = ""
         private set
     var candidate = ""
@@ -51,17 +58,30 @@ internal class Link(
     val ready get() = session.isNotEmpty()
 
     fun start() {
-        check(socket == null)
+        check(!running)
+        running = true
+        open()
+    }
+
+    private fun open() {
+        if (!running) return
         val req = Request.Builder().url("wss://" + config.host + "/v1/standby").build()
-        socket = transport.newWebSocket(req, this)
+        socket = try {
+            transport.newWebSocket(req, this)
+        } catch (_: RuntimeException) {
+            return lost("Could not open the secure connection.")
+        }
         main.postDelayed({
-            if (!ready && inviteExpiry == 0L) end("Connection timed out. Check the server and try again.")
+            if (!ready && inviteExpiry == 0L) lost("Connection timed out. Check the server and try again.")
         }, 20000)
         main.postDelayed(::tick, 1000)
     }
 
-    private fun send(kind: String, vararg fields: Pair<String, String>) {
-        if (socket?.send(packet(kind, *fields)) != true) end("Connection lost.")
+    private fun send(kind: String, vararg fields: Pair<String, String>): Boolean {
+        val ws = socket ?: return false
+        if (ws.send(packet(kind, *fields))) return true
+        lost("Connection lost.")
+        return false
     }
 
     override fun onMessage(webSocket: WebSocket, text: String) {
@@ -85,9 +105,10 @@ internal class Link(
             require(!challenged)
             challenged = true
             val n = checkedNonce(msg.getString("nonce"))
-            send("auth", "role" to config.role, "key" to id.key, "ticket" to ticket,
-                "signature" to id.sign("auth", config.role, n, ticket))
+            val credential = ticket
             ticket = ""
+            if (!send("auth", "role" to config.role, "key" to id.key, "ticket" to credential,
+                "signature" to id.sign("auth", config.role, n, credential))) return
             status = "Verifying device…"
             return
         }
@@ -101,6 +122,8 @@ internal class Link(
             session = checkedNonce(msg.getString("session"))
             trusted = msg.getString("key")
             store.save(config)
+            mayRetry = true
+            delaySeconds = 1
             status = when {
                 trusted.isEmpty() -> "Standby started"
                 trusted != store.trusted -> "Unexpected device. Revoke it before pairing."
@@ -145,7 +168,8 @@ internal class Link(
                 Identity.verify(trusted, msg.getString("signature"), "probe", session, n)
                 if (recent.size >= 256) recent.removeFirst()
                 recent.addLast(n)
-                send("reply", "nonce" to n, "signature" to id.sign("reply", session, n))
+                if (!send("reply", "nonce" to n, "signature" to id.sign("reply", session, n))) return
+                proof()
                 lastProof = SystemClock.elapsedRealtime()
                 status = "Subscriber authenticated"
             }
@@ -182,6 +206,7 @@ internal class Link(
                 val n = checkedNonce(msg.getString("nonce"))
                 require(n == pendingNonce && SystemClock.elapsedRealtime() - lastProbe < 10000)
                 Identity.verify(config.owner, msg.getString("signature"), "reply", session, n)
+                proof()
                 if (!connected) store.save(config)
                 pendingNonce = ""
                 lastProof = SystemClock.elapsedRealtime()
@@ -242,7 +267,7 @@ internal class Link(
     fun approve() {
         if (candidate.isEmpty() || SystemClock.elapsedRealtime() >= inviteExpiry) return cancelInvite()
         store.trusted = candidate
-        send("approve", "key" to candidate)
+        if (!send("approve", "key" to candidate)) return
         clearInvite()
         status = "Approving subscriber…"
         update()
@@ -259,26 +284,58 @@ internal class Link(
         end(if (isMonitor) "Standby stopped." else "Disconnected.")
     }
 
-    private fun end(message: String) {
-        val ws = socket ?: return
+    private fun detach() {
+        val ws = socket
         socket = null
         main.removeCallbacksAndMessages(null)
-        ws.close(1000, null)
         clearInvite()
+        ticket = ""
+        connected = false
+        challenged = false
+        session = ""
+        lastProof = 0
+        recent.clear()
+        ws?.close(1000, null)
+    }
+
+    // Retry transport loss only during a locally started, already enrolled
+    // monitor run. Never replay a setup ticket, approval or old session.
+    private fun lost(message: String) {
+        if (!running) return
+        if (!mayRetry) return end(message)
+        detach()
+        val wait = delaySeconds
+        delaySeconds = (wait * 2).coerceAtMost(30)
+        status = "Connection lost. Retrying in $wait s…"
+        main.postDelayed({
+            reconnects++
+            status = "Reconnecting…"
+            open()
+            update()
+        }, wait * 1000L)
+        update()
+    }
+
+    private fun end(message: String) {
+        if (!running) return
+        running = false
+        mayRetry = false
+        detach()
         finished(message)
     }
 
     override fun onClosing(webSocket: WebSocket, code: Int, reason: String) {
         main.post {
-            if (socket === webSocket) end(if (code == 1008)
-                "Connection declined. Check the code, device approval and active monitor."
-            else "Connection closed. Start again to reconnect.")
+            if (socket !== webSocket) return@post
+            if (code in listOf(1000, 1001, 1011, 1012, 1013)) {
+                lost("Connection closed. Start again to reconnect.")
+            } else end("Connection declined. Check the code, device approval and active monitor.")
         }
     }
 
     override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
         main.post {
-            if (socket === webSocket) end("Cannot reach the secure service. Check the host, certificate and network.")
+            if (socket === webSocket) lost("Cannot reach the secure service. Check the host, certificate and network.")
         }
     }
 }

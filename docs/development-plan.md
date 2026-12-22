@@ -1,6 +1,6 @@
 # Baby Monitor
 
-Personal use · In progress · 21 December 2026
+Personal use · In progress · 22 December 2026
 
 Use an Android phone in the bedroom. Listen or watch from an Android phone and, optionally, a laptop at the same time. The bedroom may have poor Wi-Fi and be out of hotspot range. Assume the monitor phone has mobile data. An internet connection is required for the first version.
 
@@ -71,13 +71,15 @@ Run each role's tests independently on a single phone. No Pi, second phone or AD
 
 ## Milestones
 
+**Current step.** Verify that a locked phone continues answering authenticated probes. The next media step is on-demand audio with capture health and recovery. Detection, video and simultaneous subscribers follow.
+
 The order and timing values are proposals. Update status and record Android versions, sanitized observations and remaining issues as work proceeds. Keep device identifiers and raw diagnostics private.
 
 | ID | Status | Demonstration required |
 | --- | --- | --- |
 | M0 | Short Android 17 checks passed · Longer runs pending | On the actual phones, lock the monitor, verify microphone progress, open and close the camera while locked, and test subscriber alarms across automatic Bedtime activation. |
-| M1 | [Android and browser prototypes built](../README.md) · Physical pairing test pending | Pair one Android or browser subscriber. Demonstrate local start/stop, authenticated standby and revocation. Reject an unknown device, expired QR code and previous session. |
-| M2 | Planned | Listen on demand with screens locked. Switch Wi-Fi to mobile data, interrupt connectivity and silence the microphone independently. Verify warning, alarm, acknowledgement and recovery. |
+| M1 | [Phone and browser paired](../README.md) · Physical revocation test pending | Pair one Android or browser subscriber. Demonstrate local start/stop, authenticated standby and revocation. Reject an unknown device, expired QR code and previous session. |
+| M2 | Screen-off service implemented · Physical lock test and audio pending | Listen on demand with screens locked. Switch Wi-Fi to mobile data, interrupt connectivity and silence the microphone independently. Verify warning, alarm, acknowledgement and recovery. |
 | M3 | Planned | Adjust detection remotely. Verify notifications without audio, five-second pre-roll, repeated triggers and return to silence. |
 | M4 | Planned | Add video to Android and the browser. Run two subscribers with different modes. Stop one without disturbing the other. Verify no unwanted media in standby. |
 | M5 | Planned | Run overnight on the actual devices. Check lock, unplugging, incoming calls, automatic DND, Pi restart, relay fallback, network loss and phone reboot. Record missed alerts and recovery times. |
@@ -86,10 +88,12 @@ The order and timing values are proposals. Update status and record Android vers
 
 ## M1 test notes
 
+- Android 17 and a browser completed pairing, rejoining and refusal after local stop. A connection dropped around screen lock in v0.2. The exact cause is unconfirmed.
+- In v0.3 a user-started foreground service owns the connection independently of the activity. It counts verified exchanges while the screen is off, refreshes a timed CPU wake lock and retries an enrolled monitor after transport loss. Retries establish a new signed session. The subscriber still reconnects manually.
 - The native installation uses an isolated Python environment, SQLite for public keys and an expiring bootstrap digest, and a single WebSocket worker bound to loopback. Only the HTTPS site needs to be public.
 - The monitor enrolls through a private local terminal. The phone generates a signing key in Android Keystore. The subscriber pins the monitor key from its invitation. The monitor pins the approved subscriber key after an in-person fingerprint comparison.
 - Standby tests use a fresh server challenge on each new connection and fresh signed probes every two seconds. The monitor verifies subscriber probes and the subscriber verifies replies. Only metadata and signed control messages travel through the Pi. The service remains trusted for availability, session metadata and control routing. This prototype does not implement WebRTC.
-- Local tests cover two simulated clients over TLS, expired invitations, replay, rejection, rejoining and revocation. The browser test runs through nginx on loopback and exercises both a private invitation and a simulated webcam. Test the real deployment and two devices before treating M1 as complete.
+- Local tests cover two simulated clients over TLS, expired invitations, replay, rejection, rejoining and revocation. The browser test runs through nginx on loopback and exercises both a private invitation and a simulated webcam. Exercise revocation on the physical devices before treating M1 as complete.
 
 ## Implementation references
 

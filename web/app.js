@@ -53,7 +53,7 @@ const failures = {
   ended: "Standby ended on the monitor.",
   revoked: "The monitor revoked this browser’s access.",
   invalid: "Couldn’t verify the monitor. Check the pairing on your phone.",
-  timeout: "The monitor stopped replying. Keep both screens active and try again.",
+  timeout: "The monitor stopped replying. Check standby on the phone and reconnect.",
   lost: "Connection lost. Check the network and start standby on the monitor.",
 };
 
@@ -77,7 +77,7 @@ function connect(device, ticket = "") {
       }
       if (el("metrics").hidden || document.body.dataset.panel === "stale") {
         view("metrics", "Connected", "Monitor connected",
-          "The phone is replying to signed checks every two seconds. Keep both screens active for this test.", "Disconnect");
+          "The phone is replying to signed checks every two seconds. Keep this browser tab visible during the test.", "Disconnect");
       }
       el("rtt").textContent = value + " ms";
       el("age").textContent = "Just now";

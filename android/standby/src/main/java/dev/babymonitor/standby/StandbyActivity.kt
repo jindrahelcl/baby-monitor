@@ -1,8 +1,12 @@
 package dev.babymonitor.standby
 
+import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.ComponentName
 import android.content.Intent
+import android.content.ServiceConnection
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -10,6 +14,7 @@ import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
 import android.os.Bundle
+import android.os.IBinder
 import android.view.Gravity
 import android.view.WindowInsets
 import android.view.WindowManager
@@ -35,7 +40,24 @@ class StandbyActivity : Activity() {
     private val store by lazy { Store(this) }
     private var identity: Identity? = null
     private var scan: Scan? = null
-    private var link: Link? = null
+    private var service: StandbyService? = null
+    private val link get() = service?.link
+    private var bound = false
+    private var afterPermission: Config? = null
+    private val binding = object : ServiceConnection {
+        override fun onServiceConnected(name: ComponentName, binder: IBinder) {
+            if (!bound) return
+            service = (binder as StandbyService.LocalBinder).service
+            service?.observer = ::render
+            render()
+        }
+
+        override fun onServiceDisconnected(name: ComponentName) {
+            service = null
+            note = "Standby interrupted. Start again on this phone."
+            render()
+        }
+    }
     private var note = ""
     private fun dp(x: Int) = (x * resources.displayMetrics.density + 0.5).toInt()
     private fun tile(color: Int) = GradientDrawable().apply {
@@ -63,6 +85,20 @@ class StandbyActivity : Activity() {
             }
         })
         render()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        bound = bindService(Intent(this, StandbyService::class.java), binding, BIND_AUTO_CREATE)
+    }
+
+    override fun onStop() {
+        // The started foreground service keeps the link when the phone locks.
+        service?.observer = null
+        service = null
+        if (bound) unbindService(binding)
+        bound = false
+        super.onStop()
     }
 
     private fun text(value: String, size: Int = 16, color: Int = grey, top: Int = 10) =
@@ -98,15 +134,20 @@ class StandbyActivity : Activity() {
         val config = live?.config ?: scan?.config ?: store.read()
         val monitor = config?.role == MONITOR
         body.removeAllViews()
-        text("Monitor Standby", 25, Color.WHITE, 0).apply {
+        text("Baby Monitor", 25, Color.WHITE, 0).apply {
             gravity = Gravity.CENTER_VERTICAL
             val icon = getDrawable(R.drawable.mark)!!
             icon.setBounds(0, 0, dp(36), dp(36))
             setCompoundDrawablesRelative(icon, null, null, null)
             compoundDrawablePadding = dp(12)
         }
-        text("Pairing test   ·   No audio, video or alerts", 14)
-        if (note.isNotEmpty()) text(note, 16, warm, 20)
+        text("Standby test   ·   No audio, video or alerts", 14)
+        val message = note.ifEmpty { if (scan == null) service?.result.orEmpty() else "" }
+        if (message.isNotEmpty()) text(message, 16, warm, 20)
+        if (service?.starting == true) {
+            text("Starting standby…")
+            return
+        }
         if (config == null) {
             text("Connect this phone", 23, mint, 28)
             text("For the bedroom phone, scan the setup code in the Pi terminal. For the subscriber, scan the code on the bedroom phone.")
@@ -124,7 +165,11 @@ class StandbyActivity : Activity() {
             text(if (monitor) "Start a standby session here to let the approved phone connect."
                 else "The monitor must start standby before this phone can join.")
             action(if (monitor) "Start standby" else if (scan == null) "Connect" else "Request pairing") {
-                connect(config)
+                if (Build.VERSION.SDK_INT >= 33 &&
+                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+                    afterPermission = config
+                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
+                } else connect(config)
             }
             if (scan != null) action("Cancel", false) {
                 scan = null
@@ -146,32 +191,33 @@ class StandbyActivity : Activity() {
                 }
                 live.candidate.isNotEmpty() -> {
                     val key = live.candidate
-                    text("Approve only if all four groups match the subscriber phone.", 16, warm)
+                    text("Approve only if all four groups match the subscriber screen.", 16, warm)
                     code(key)
                     action("Codes match · Approve") { if (live.candidate == key) live.approve() }
                     action("Reject", false) { live.cancelInvite() }
                 }
                 live.trusted.isEmpty() -> {
-                    text("No subscriber approved. Keep both phones nearby for pairing.")
+                    text("No subscriber approved. Keep both screens nearby for pairing.")
                     action("Pair a subscriber") { live.invite() }
                 }
                 else -> {
                     text("Subscriber fingerprint", 14)
                     code(live.trusted)
                     action("Revoke subscriber", false) {
-                        AlertDialog.Builder(this).setTitle("Revoke this phone?")
+                        AlertDialog.Builder(this).setTitle("Revoke this subscriber?")
                             .setMessage("It will need a new invitation to connect again.")
                             .setNegativeButton("Cancel", null)
                             .setPositiveButton("Revoke") { _, _ -> if (link === live) live.revoke() }.show()
                     }
                 }
             }
-        } else if (!monitor && identity != null) {
+        } else if (!monitor) {
             text(if (live.ready) "This phone’s fingerprint" else "Match this code on the monitor.")
-            code(identity!!.key)
+            code(live.localKey)
         }
         action(if (monitor) "Stop standby" else "Disconnect", false) { live.stop() }
-        text("Keep both apps open for this test. If the connection drops, reconnect manually.", 14)
+        text("Verified while screen off · ${service?.screenOffProofs ?: 0}", 14)
+        if (monitor) text("Reconnect attempts · ${live.reconnects}", 14)
     }
 
     private fun code(key: String) {
@@ -192,23 +238,28 @@ class StandbyActivity : Activity() {
 
     private fun connect(config: Config) {
         try {
+            val host = service ?: error("Service unavailable")
             val id = identity ?: localIdentity().also { identity = it }
-            val connection = Link(config, scan?.ticket.orEmpty(), id, store, {
-                if (link != null) render()
-            }, { message ->
-                link = null
-                note = message
-                render()
-            })
+            host.start(config, scan?.ticket.orEmpty(), id)
             scan = null
             note = ""
-            link = connection
-            connection.start()
         } catch (_: Exception) {
-            link = null
             note = "Unable to start. Check the device key and server name."
         }
         render()
+    }
+
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<out String>, results: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, results)
+        if (requestCode != 2) return
+        val config = afterPermission ?: return
+        afterPermission = null
+        if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
+            connect(config)
+        } else {
+            note = "Allow notifications to see standby status and stop it from the notification."
+            render()
+        }
     }
 
     @Suppress("DEPRECATION")
@@ -241,8 +292,4 @@ class StandbyActivity : Activity() {
         render()
     }
 
-    override fun onDestroy() {
-        link?.stop()
-        super.onDestroy()
-    }
 }

@@ -2,15 +2,20 @@
 
 A personal Android baby monitor with a browser subscriber and self-hosted Raspberry Pi backend. See the [development plan](docs/development-plan.md) for milestones and privacy requirements.
 
-## M1 · Monitor Standby
+## Connected standby
 
-Test one Android monitor with **one subscriber**, either a browser or another Android phone. Use the Monitor Standby APK (v0.2) and keep both screens active. Cameras only scan QR codes. This prototype has no live audio, video, background monitoring or alerts.
+Test one Android monitor with **one subscriber**, either a browser or another Android phone. Use Baby Monitor (v0.3) to test the connection with the phone locked. The camera only scans pairing codes. There is no microphone permission, streaming or alarm yet. This build cannot supervise a child.
+
+Upgrading from Monitor Standby v0.2? The new app installs separately. Follow the [one-time switch instructions](deploy/README.md#switch-from-monitor-standby-v02) to keep a rollback option.
 
 1. Follow the [Pi installation guide](deploy/README.md) to start the service and configure HTTPS. For first enrollment, tap **Scan QR code** on the monitor and scan the setup code in the Pi terminal. Confirm the hostname.
-2. On the monitor, tap **Start standby**, then **Pair a subscriber**. Leave the two-minute QR code on screen.
+2. On the monitor, tap **Start standby**, allow notifications, then tap **Pair a subscriber**. Leave the two-minute QR code on screen.
 3. On a laptop, open the dedicated HTTPS site in a regular browser profile. Choose **Use Pi invitation** to copy the command, run it over SSH and paste the private result into the browser. Or choose **Scan QR with webcam** and hold up the phone. For an Android subscriber, scan the QR with the app and tap **Request pairing**.
 4. Compare all four fingerprint groups. Tap **Codes match · Approve** on the monitor only if they match. Expect **Subscriber authenticated** on the monitor and **Connected** in the browser.
-5. Tap **Stop standby**. The browser should disconnect. Tap **Start standby** on the phone and **Connect** in the same browser profile. Reconnecting needs no new invitation.
+5. Lock the phone for five minutes. Leave the browser visible. Check that the last reply stays fresh. Unlock the phone and check **Verified while screen off** and **Reconnect attempts**. A successful uninterrupted run has a growing count of verified exchanges and zero retries.
+6. Tap **Stop standby**. The browser should disconnect. Tap **Start standby** on the phone and **Connect** in the same browser profile. Reconnecting needs no new invitation.
+
+While active, the app holds a partial wake lock and shows a silent notification with a Stop action. It retries the monitor connection after transport loss using a fresh relay session. A disconnected subscriber can tap **Connect** again. Stopping, a process kill or a reboot requires a new local start. Real device power management can still interrupt the network.
 
 To change subscribers, choose **Revoke subscriber** on the monitor before pairing another device. This keeps the monitor enrolled. Clearing browser data or choosing **Forget this browser** removes the local key only. Keep invitations, fingerprints and hostnames private.
 

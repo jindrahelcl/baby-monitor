@@ -2,11 +2,20 @@
     xmlns:tools="http://schemas.android.com/tools">
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.CAMERA"/>
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE"/>
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE"/>
+    <uses-permission android:name="android.permission.WAKE_LOCK"/>
     <uses-feature android:name="android.hardware.camera" android:required="false"/>
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false"/>
     <application android:allowBackup="false" android:fullBackupContent="false"
         android:dataExtractionRules="@xml/extraction" android:usesCleartextTraffic="false"
-        android:label="Monitor Standby" android:icon="@drawable/mark" android:theme="@style/CheckTheme">
+        android:label="Baby Monitor" android:icon="@drawable/mark" android:theme="@style/CheckTheme">
+        <service android:name=".StandbyService" android:exported="false"
+            android:foregroundServiceType="specialUse">
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="User-started standby session with continuous signed peer checks while the phone is locked"/>
+        </service>
         <activity android:name="com.journeyapps.barcodescanner.CaptureActivity"
             tools:node="remove"/>
         <activity android:name=".PrivateScanner" android:exported="false" android:theme="@style/zxing_CaptureTheme"/>
