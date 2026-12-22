@@ -30,7 +30,7 @@ header, footer { justify-content: space-between; gap: 12px }
 #status { gap: 10px; white-space: nowrap }
 #status::before { content: ""; width: 8px; height: 8px; background: currentColor; border-radius: 50% }
 [data-panel=metrics] #status, [data-panel=metrics] h1 { color: var(--mint) }
-[data-panel=stale] #status, [data-panel=stale] h1, #notice { color: var(--warm) }
+:is([data-panel=stale], [data-panel=retrying]) :is(#status, h1), #notice { color: var(--warm) }
 main {
   display: grid;
   grid-template-columns: 54% 46%;
@@ -81,7 +81,7 @@ code { font: .9rem/1.4 ui-monospace, monospace; overflow-wrap: anywhere; user-se
 label, dt, #comparison span { color: var(--subtle); font-size: .93rem }
 input { font-weight: 400; background: #0e2028; color: var(--text); margin: 6px 0 18px; border-color: #47656e }
 #fingerprint { display: block; font: 600 clamp(1.19rem, 2.2vw, 1.8rem)/1.4 ui-monospace, monospace; margin-top: 6px; color: var(--mint) }
-dl { display: flex; gap: 42px; margin: 0 }
+dl { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin: 0 }
 dd { font-size: 1.45rem; margin: 4px 0 0; font-variant-numeric: tabular-nums }
 .host { gap: 8px; min-width: 0 }
 .host svg { width: 17px; height: 17px; flex-shrink: 0 }

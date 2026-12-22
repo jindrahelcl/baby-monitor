@@ -95,6 +95,10 @@ async def approve(page, phone, owner, session):
 
 async def prove(page, phone, owner, session, key):
     assert (await read(phone, "joined"))["key"] == key
+    await answer(page, phone, owner, session, key)
+
+
+async def answer(page, phone, owner, session, key):
     probe = await read(phone, "probe")
     n = probe["nonce"]
     verify(key, probe["signature"], "probe", session, n)
@@ -156,12 +160,44 @@ async def exercise(tmp, browser):
     phone, session = await start("")
     await page.click("#connect")
     await prove(page, phone, owner, session, key)
-    await read(phone, "probe")
+    # A slow, valid reply should trigger a new check on the same socket.
+    # Wait until we see that check before asserting the warning is still up.
+    slow = (await read(phone, "probe"))["nonce"]
+    await asyncio.sleep(5.2)
+    await send(phone, "reply", nonce=slow, signature=owner.sign("reply", session, slow))
+    fresh = await read(phone, "probe")
+    await expect(page.locator("#status")).to_have_text("Delayed")
+    n = fresh["nonce"]
+    assert n != slow
+    verify(key, fresh["signature"], "probe", session, n)
+    await send(phone, "reply", nonce=n, signature=owner.sign("reply", session, n))
+    await expect(page.locator("#status")).to_have_text("Connected")
+    await expect(page.locator("#retries")).to_have_text("0")
+    # Keep the phone's socket open while one check goes unanswered.
+    missed = (await read(phone, "probe"))["nonce"]
     await expect(page.locator("#status")).to_have_text("Delayed", timeout=7000)
-    await expect(page.locator("#notice")).to_contain_text("stopped replying", timeout=10000)
+    await expect(page.locator("#status")).to_have_text("Reconnecting", timeout=10000)
     await read(phone, "left")
+    # No click or new invitation. Neither a relay connection nor a late
+    # answer to the old check may clear the warning.
+    assert (await read(phone, "joined"))["key"] == key
+    await send(phone, "reply", nonce=missed, signature=owner.sign("reply", session, missed))
+    await expect(page.locator("#status")).to_have_text("Reconnecting")
+    await answer(page, phone, owner, session, key)
+    await expect(page.locator("#retries")).to_have_text("1")
+    assert float((await page.locator("#gap").inner_text()).split()[0]) >= 12
+
+    # If the monitor starts a new session during an interruption, automatic
+    # recovery must stop. Joining the new session needs a user action.
+    await phone.close()
+    await expect(page.locator("#status")).to_have_text("Reconnecting")
+    phone, session = await start("")
+    await read(phone, "joined")
+    await read(phone, "left")
+    await expect(page.locator("#notice")).to_contain_text("different session")
     await page.click("#connect")
     await prove(page, phone, owner, session, key)
+    await expect(page.locator("#retries")).to_have_text("0")
     await send(phone, "revoke")
     await read(phone, "revoked")
     await expect(page.locator("#notice")).to_contain_text("revoked")
@@ -171,11 +207,24 @@ async def exercise(tmp, browser):
     await webcam(page, f"BM1|subscriber|127.0.0.1|{ticket}|{owner.key}")
     await page.click("#scan")
     await expect(page.locator("#comparison")).to_be_visible(timeout=7000)
-    await approve(page, phone, owner, session)
+    key = await approve(page, phone, owner, session)
     assert await page.evaluate("window.cameraTrack.readyState === 'ended'")
     assert await page.evaluate("document.querySelector('video').srcObject === null")
     await page.click("#cancel")
     await read(phone, "left")
+    await page.click("#connect")
+    await prove(page, phone, owner, session, key)
+    await phone.close()
+    await expect(page.locator("#status")).to_have_text("Reconnecting")
+    await page.click("#cancel")
+    await expect(page.locator("#status")).to_have_text("Disconnected")
+    # Cancellation during backoff must also prevent a background join.
+    phone, session = await start("")
+    try:
+        await asyncio.wait_for(phone.recv(), 1.6)
+        raise AssertionError("Unexpected join after disconnect")
+    except asyncio.TimeoutError:
+        pass
     await phone.close()
     await page.reload()
     await expect(page.locator("#connect")).to_be_visible()

@@ -1,4 +1,4 @@
-import { invitation, Link, preferences } from "./standby.js";
+import { invitation, Link, preferences, warningMs } from "./standby.js";
 import { scan } from "./scanner.js";
 
 const el = id => document.getElementById(id);
@@ -51,15 +51,24 @@ function terminal(message) {
 
 const failures = {
   ended: "Standby ended on the monitor.",
+  changed: "The monitor started a different session. Select Connect to join it.",
   revoked: "The monitor revoked this browser’s access.",
   invalid: "Couldn’t verify the monitor. Check the pairing on your phone.",
-  timeout: "The monitor stopped replying. Check standby on the phone and reconnect.",
+  timeout: "No fresh reply from the phone. Check standby and try connecting again.",
   lost: "Connection lost. Check the network and start standby on the monitor.",
 };
 
 function connect(device, ticket = "") {
   view("pending", "Connecting", "Connecting…", "Waiting for the monitor.", "Cancel");
   const current = ++generation;
+  let longest = 0;
+  el("gap").textContent = "—";
+  el("retries").textContent = "0";
+  function recordGap(ms) {
+    if (ms <= longest) return;
+    longest = ms;
+    el("gap").textContent = (ms / 1000).toFixed(1) + " s";
+  }
   function update(state, value) {
     if (current !== generation) return;
     if (state === "waiting") {
@@ -75,19 +84,27 @@ function connect(device, ticket = "") {
           if (current === generation) notice("Pairing only lasts in this tab. Allow site storage to reconnect later.");
         });
       }
-      if (el("metrics").hidden || document.body.dataset.panel === "stale") {
+      if (document.body.dataset.panel !== "metrics") {
         view("metrics", "Connected", "Monitor connected",
           "The phone is replying to signed checks every two seconds. Keep this browser tab visible during the test.", "Disconnect");
       }
       el("rtt").textContent = value + " ms";
       el("age").textContent = "Just now";
+    } else if (state === "retrying") {
+      document.body.dataset.panel = "retrying";
+      el("status").textContent = "Reconnecting";
+      el("title").textContent = "Connection interrupted";
+      el("detail").textContent = "Retrying automatically. Waiting for a fresh reply from the phone.";
+      el("rtt").textContent = "—";
+      el("retries").textContent = String(value);
     } else if (state === "age") {
+      recordGap(value);
       el("age").textContent = value < 1000 ? "Just now" : Math.floor(value / 1000) + " s ago";
-      if (value >= 5000 && document.body.dataset.panel !== "stale") {
+      if (value >= warningMs && document.body.dataset.panel === "metrics") {
         document.body.dataset.panel = "stale";
         el("status").textContent = "Delayed";
         el("title").textContent = "Reply overdue";
-        el("detail").textContent = "The monitor hasn’t replied in five seconds. Waiting for a fresh reply…";
+        el("detail").textContent = "No fresh reply for five seconds. Still checking…";
       }
     } else {
       link = null;

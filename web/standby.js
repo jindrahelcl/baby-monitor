@@ -56,13 +56,74 @@ export function preferences() {
   });
 }
 
-// Keep asynchronous Web Crypto operations in wire order. A closed link
-// cannot publish status or send messages after a later attempt starts.
+export const warningMs = 5000;
+
+// One user-initiated connection. Only a verified session can be resumed.
+// Each retry uses a new socket, a fresh challenge and no pairing ticket.
 export class Link {
   constructor(device, ticket, update) {
     this.device = device;
-    this.ticket = ticket;
     this.update = update;
+    this.retries = 0;
+    this.open(ticket);
+    this.timer = setInterval(() => this.tick(), 250);
+  }
+
+  open(ticket) {
+    this.attempt = new Attempt(this.device, ticket, this.session, (state, value) => {
+      if (state === "connected") {
+        this.session = this.attempt.session;
+        if (this.lastReply) this.update("age", this.attempt.proof - this.lastReply);
+        this.lastReply = this.attempt.proof;
+        this.backoff = 1000;
+      }
+      this.update(state, value);
+    }, reason => this.finish(reason));
+  }
+
+  finish(reason) {
+    this.attempt = null;
+    if (this.session && (reason === "timeout" || reason === "lost")) {
+      this.retryAt = Date.now() + this.backoff;
+      this.backoff = Math.min(this.backoff * 2, 15000);
+      this.update("retrying", this.retries);
+      return;
+    }
+    this.closed = true;
+    clearInterval(this.timer);
+    this.update(reason);
+  }
+
+  close() {
+    if (this.closed) return;
+    if (this.attempt) this.attempt.close();
+    else this.finish("disconnected");
+  }
+
+  tick() {
+    if (this.closed) return;
+    const now = Date.now();
+    if (this.lastReply) this.update("age", Math.max(0, now - this.lastReply));
+    if (this.attempt) return this.attempt.tick(now);
+    if (now < this.retryAt) return;
+    this.update("retrying", ++this.retries);
+    try {
+      this.open("");
+    } catch {
+      this.finish("lost");
+    }
+  }
+}
+
+// Keep asynchronous Web Crypto operations in wire order. A closed attempt
+// cannot publish status or send messages after a later attempt starts.
+class Attempt {
+  constructor(device, ticket, expectedSession, update, finish) {
+    this.device = device;
+    this.ticket = ticket;
+    this.expectedSession = expectedSession;
+    this.update = update;
+    this.finish = finish;
     this.state = "opening";
     this.deadline = Date.now() + 20000;
     this.socket = new WebSocket(`wss://${location.host}/v1/standby`);
@@ -77,15 +138,13 @@ export class Link {
     this.socket.onclose = event => {
       queue.then(() => this.close(event.code === 1008 ? "declined" : "lost"));
     };
-    this.timer = setInterval(() => this.tick(), 250);
   }
 
   close(reason = "disconnected") {
     if (this.closed) return;
     this.closed = true;
-    clearInterval(this.timer);
     this.socket.close();
-    this.update(reason);
+    this.finish(reason);
   }
 
   async send(type, fields, ...parts) {
@@ -113,9 +172,11 @@ export class Link {
     if (msg.type === "joined" && ["waiting", "returning"].includes(this.state)) {
       requireValid(msg.key === this.device.owner);
       decode(msg.session, 32);
+      if (this.expectedSession && msg.session !== this.expectedSession) return this.close("changed");
       this.session = msg.session;
       this.state = "joined";
-      this.update("verifying");
+      this.deadline = Date.now() + 10000;
+      if (!this.expectedSession) this.update("verifying");
       return this.probe();
     }
     requireValid(this.state === "joined");
@@ -127,29 +188,30 @@ export class Link {
     requireValid(valid);
     const now = Date.now();
     if (now < this.sent || now >= this.deadline) return this.close("timeout");
+    // A reply queued during an outage cannot establish that the phone is
+    // reachable now. Ask again without extending the verification deadline.
+    if (now - this.sent >= warningMs) return this.probe();
     this.pending = null;
     this.proof = now;
+    this.deadline = now + 12000;
     this.update("connected", now - this.sent);
   }
 
   probe() {
     this.sent = Date.now();
-    this.deadline = this.sent + 10000;
+    this.deadline = Math.min(this.deadline, this.sent + 10000);
     this.pending = encode(crypto.getRandomValues(new Uint8Array(32)));
     return this.send("probe", { nonce: this.pending }, this.session, this.pending);
   }
 
-  tick() {
+  tick(now) {
     if (this.closed) return;
-    const now = Date.now();
     if (this.state !== "joined") {
       if (now >= this.deadline) this.close(this.state === "waiting" ? "declined" : "lost");
       return;
     }
     // A background tab may wake after a long gap with no pending probe.
-    if (now < this.sent || (this.pending && now >= this.deadline) ||
-        (this.proof && now - this.proof >= 12000)) return this.close("timeout");
-    if (this.proof) this.update("age", now - this.proof);
+    if (now < this.sent || now >= this.deadline) return this.close("timeout");
     if (!this.pending && now - this.sent >= 2000) this.probe().catch(() => this.close("lost"));
   }
 }
