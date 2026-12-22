@@ -1,6 +1,6 @@
-"""Standby and on-demand encrypted audio. Run a single worker. All authorization transitions precede I/O."""
+"""One local monitor run, two independent subscribers. Run a single worker."""
 import asyncio
-from collections import deque
+from collections import Counter, deque
 from dataclasses import dataclass
 import json
 import os
@@ -12,14 +12,16 @@ from contextlib import suppress
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature, encode_dss_signature
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
-from identity import Registry, decode, encode, nonce, state_path, verify
+from identity import Registry, decode, encode, nonce, public_key, state_path, verify
 
 INVITATION_TTL = 120
 AUDIO = "ima1"
 SOUND = "gate1"
+VIDEO = "jpg1"
 FRAME_SIZE = 348
 LEASE = 5
 MIC_STATES = {"ok", "unchecked", "starting", "muted", "stalled", "error"}
+CAMERA_STATES = {"idle", "starting", "ok", "error"}
 
 
 def field(msg, name):
@@ -78,7 +80,7 @@ async def receive(ws, *, media=False):
     if packet["type"] == "websocket.disconnect":
         raise WebSocketDisconnect
     if media and packet.get("bytes") is not None:
-        if len(packet["bytes"]) != FRAME_SIZE:
+        if not 1 <= len(packet["bytes"]) <= 2048:
             raise ValueError
         return packet["bytes"]
     text = packet.get("text")
@@ -98,14 +100,17 @@ async def receive(ws, *, media=False):
     return msg
 
 
-async def send(ws, kind, **data):
-    if ws is None:
-        return
+def outbound(ws, kind, **data):
     if "origin" in ws.headers and "signature" in data:
         r, s = decode_dss_signature(decode(data["signature"]))
         data["signature"] = encode(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
-    with suppress(WebSocketDisconnect, OSError, RuntimeError, asyncio.TimeoutError):
-        await asyncio.wait_for(ws.send_json(dict(type=kind, **data)), 3)
+    return dict(type=kind, **data)
+
+
+async def send(ws, kind, **data):
+    if ws is not None:
+        with suppress(WebSocketDisconnect, OSError, RuntimeError, asyncio.TimeoutError):
+            await asyncio.wait_for(ws.send_json(outbound(ws, kind, **data)), 3)
 
 
 async def close(ws, code=1008):
@@ -138,12 +143,263 @@ class MonitorRun:
                 and self.sequence > previous.sequence)
 
 
+class Rates:
+    """Keep independent ten-second allowances for each slot and stream."""
+
+    def __init__(self):
+        self.start = time.monotonic()
+        self.counts = Counter()
+
+    def check(self, kind, slot=None, limit=40):
+        now = time.monotonic()
+        if now - self.start >= 10:
+            self.start = now
+            self.counts.clear()
+        self.counts[kind, slot] += 1
+        if self.counts[kind, slot] > limit:
+            raise ValueError
+
+
+class Viewer:
+    """One approved connection, with its own grants and a single bounded writer."""
+
+    def __init__(self, session, slot, ws):
+        self.session = session
+        self.slot = slot
+        self.ws = ws
+        self.key = session.trusted[slot]
+        owner = session.owner.state
+        self.audio = owner.audio and ws.state.audio
+        self.sound = self.audio and owner.sound and ws.state.sound
+        self.video = self.sound and owner.video and ws.state.video
+        self.rates = Rates()
+        self.pending_probe = None
+        self.request = self.granted = self.answered = ""
+        self.progress = 0
+        self.permit = self.listen = self.watch = ""
+        self.audio_until = self.video_until = 0
+        self.sending = False
+        self.sequence = self.next_part = 0
+        self.controls = deque()
+        self.blocks = deque(maxlen=6)
+        self.picture = deque()
+        self.wake = asyncio.Event()
+        self.next_warning = 0
+        self.finishing = False
+        self.writer = asyncio.create_task(self.write())
+
+    def congestion(self):
+        now = time.monotonic()
+        if self.session.multi and now >= self.next_warning:
+            self.next_warning = now + 2
+            self.session.background(self.session.notify("congested", self.slot, viewer=self))
+
+    def control(self, kind, **fields):
+        # Do not let a blocked receiver stall the other viewer or the monitor.
+        if len(self.controls) >= 16:
+            self.abort()
+            self.session.background(close(self.ws, 1013))
+            return
+        self.controls.append(outbound(self.ws, kind, **fields))
+        self.wake.set()
+
+    async def write(self):
+        try:
+            while True:
+                await self.wake.wait()
+                if self.controls:
+                    await asyncio.wait_for(self.ws.send_json(self.controls.popleft()), 2)
+                elif self.finishing:
+                    return
+                elif self.blocks:
+                    block = self.blocks.popleft()
+                    if self.sending and time.monotonic() < self.audio_until:
+                        await asyncio.wait_for(self.ws.send_bytes(block), .25)
+                elif self.picture:
+                    part = self.picture.popleft()
+                    if time.monotonic() < self.video_until:
+                        try:
+                            await asyncio.wait_for(self.ws.send_bytes(part), .08)
+                        except asyncio.TimeoutError:
+                            self.picture.clear()
+                            self.next_part = 0
+                            self.congestion()
+                else:
+                    self.wake.clear()
+        except (WebSocketDisconnect, OSError, RuntimeError, asyncio.TimeoutError):
+            await close(self.ws, 1013)
+
+    def stop_media(self):
+        self.audio_until = self.video_until = 0
+        self.blocks.clear()
+        self.picture.clear()
+
+    def abort(self):
+        self.stop_media()
+        self.finishing = True
+        self.controls.clear()
+        self.wake.set()
+        self.writer.cancel()
+
+    async def finish(self, kind=None, confirmation=None):
+        if kind and not self.writer.done():
+            # Flush signed replies before their terminal confirmation, never stale media.
+            self.finishing = True
+            self.control(kind, **(confirmation or {}))
+            with suppress(asyncio.TimeoutError, asyncio.CancelledError):
+                await asyncio.wait_for(self.writer, .5)
+        self.abort()
+        await close(self.ws, 1008 if kind else 1001)
+
+    def frame(self, block):
+        if self.audio and self.sending and time.monotonic() < self.audio_until:
+            self.blocks.append(block)
+            self.wake.set()
+
+    def fragment(self, data):
+        if not self.video or time.monotonic() >= self.video_until:
+            return
+        if not 12 <= len(data) <= 2011:
+            raise ValueError
+        index, total = data[1:3]
+        count = int.from_bytes(data[3:7], "big")
+        elapsed = int.from_bytes(data[7:11], "big")
+        if (not 0 <= index < total <= 24 or not 1 <= count <= 256 or elapsed >= 5000
+                or (index < total - 1 and len(data) != 2011)):
+            raise ValueError
+        if index == 0:
+            if count <= self.sequence:
+                return
+            # At most one unfinished picture per viewer. A newer frame wins.
+            if self.picture:
+                self.picture.clear()
+                self.congestion()
+            self.sequence, self.next_part, self.header = count, 0, data[2:11]
+        elif not self.next_part or self.header != data[2:11] or index != self.next_part:
+            return
+        self.next_part = (index + 1) % total
+        self.picture.append(data)
+        self.wake.set()
+
+    async def probe(self, msg):
+        self.rates.check("probe")
+        if field(msg, "type") != "probe":
+            raise ValueError
+        challenge, signature = field(msg, "nonce"), field(msg, "signature")
+        recent = self.session.recent[self.slot]
+        if challenge in recent or not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge):
+            raise ValueError
+        details = {}
+        if self.audio:
+            permit, listen = field(msg, "permit"), field(msg, "listen")
+            if self.pending_probe or permit != self.permit or (listen and not permit):
+                raise ValueError
+            if listen:
+                public_key(listen)
+            details = dict(permit=permit, listen=listen)
+            extra = ()
+            request = watch = ""
+            if self.sound:
+                request = field(msg, "sound")
+                sound_request(request, listen, permit)
+                details["sound"] = request
+                extra = (request,)
+            if self.video:
+                watch = field(msg, "watch")
+                if watch:
+                    if not permit:
+                        raise ValueError
+                    public_key(watch)
+                details["watch"] = watch
+                extra += (watch,)
+            verify(self.key, signature, "probe", self.session.id, challenge, permit, listen, *extra)
+            if not listen or listen != self.listen or request != self.request:
+                self.audio_until = 0
+                self.blocks.clear()
+            if self.watch != watch or not watch:
+                self.video_until = 0
+                self.picture.clear()
+            self.listen, self.watch, self.request = listen, watch, request
+        else:
+            verify(self.key, signature, "probe", self.session.id, challenge)
+        recent.append(challenge)
+        self.pending_probe = challenge
+        await self.session.notify("probe", self.slot, viewer=self,
+                                  nonce=challenge, signature=signature, **details)
+
+    def sound_event(self, msg):
+        if not self.sound or field(msg, "nonce") != self.answered:
+            return
+        index, report, signature = (field(msg, name) for name in ("index", "sound", "signature"))
+        if not self.answered or index != str(self.progress + 1):
+            raise ValueError
+        verify(self.session.key, signature, "sound", self.session.id, self.answered, index, report)
+        self.progress += 1
+        self.sending = accepts_audio(self.granted, report) and self.request == self.granted
+        if not self.sending:
+            self.blocks.clear()
+        self.control("sound", nonce=self.answered, index=index, sound=report, signature=signature)
+
+    def reply(self, msg):
+        challenge = field(msg, "nonce")
+        if challenge != self.pending_probe:
+            return
+        signature = field(msg, "signature")
+        details = {}
+        if self.audio:
+            state, permit, source = (field(msg, name) for name in ("mic", "permit", "source"))
+            if state not in MIC_STATES or len(decode(permit)) != 32:
+                raise ValueError
+            if source:
+                if not self.listen or state not in {"ok", "unchecked"}:
+                    raise ValueError
+                public_key(source)
+            details = dict(mic=state, permit=permit, source=source)
+            extra = ()
+            if self.sound:
+                report = field(msg, "sound")
+                extra = (self.request, report)
+                details["sound"] = report
+            if self.video:
+                camera, image = field(msg, "camera"), field(msg, "image")
+                if camera not in CAMERA_STATES:
+                    raise ValueError
+                if image:
+                    if not self.watch or camera not in {"ok", "starting"}:
+                        raise ValueError
+                    public_key(image)
+                details.update(camera=camera, image=image)
+                extra += (self.watch, camera, image)
+            verify(self.session.key, signature, "reply", self.session.id, challenge,
+                   self.listen, state, permit, source, *extra)
+            self.sending = not self.sound or accepts_audio(self.request, report)
+            self.granted = self.request
+            self.answered = challenge
+            self.progress = 0
+            self.permit = permit
+            # A new grant changes the receiver's keys. Old ciphertext must not follow it.
+            self.blocks.clear()
+            self.picture.clear()
+            self.sequence = self.next_part = 0
+            until = time.monotonic() + LEASE
+            self.audio_until = until if source else 0
+            self.video_until = until if details.get("image") else 0
+        else:
+            verify(self.session.key, signature, "reply", self.session.id, challenge)
+        self.pending_probe = None
+        self.control("reply", nonce=challenge, signature=signature, **details)
+
+
 class Session:
-    def __init__(self, db, owner, key, subscriber, channel, run):
+    def __init__(self, db, owner, key, trusted, channel, run):
         self.db = db
         self.owner = owner
         self.key = key
-        self.trusted = subscriber
+        self.multi = owner.state.multi
+        self.trusted = list(trusted if self.multi else trusted[:1])
+        self.peers = [None] * len(self.trusted)
+        self.recent = [deque(maxlen=256) for _ in self.trusted]
+        self.rates = Rates()
         self.id = channel
         self.run = run
         self.ticket = None
@@ -152,24 +408,54 @@ class Session:
         self.expires = 0
         self.candidate = None
         self.guest = None
-        self.peer = None
-        self.pending_probe = None
-        self.recent = deque(maxlen=256)
-        self.reset_audio()
+        self.inviting = None
+        self.writing = asyncio.Lock()
+        self.tasks = set()
+        self.ended = False
 
-    def reset_audio(self):
-        self.audio = self.sound = self.sending = False
-        self.request = self.granted = self.answered = ""
-        self.progress = 0
-        self.permit = self.listen = ""
-        self.audio_until = 0
+    def background(self, coroutine):
+        task = asyncio.create_task(coroutine)
+        self.tasks.add(task)
+        task.add_done_callback(self.tasks.discard)
 
-    async def forward(self, frame):
-        # Drop packets in flight at Stop/leave, and limit how long a slow
-        # listener can block the monitor's control channel.
-        if self.peer and self.audio and self.sending and time.monotonic() < self.audio_until:
-            with suppress(WebSocketDisconnect, OSError, RuntimeError, asyncio.TimeoutError):
-                await asyncio.wait_for(self.peer.send_bytes(frame), .25)
+    async def notify(self, kind, slot=None, *, viewer=None, **data):
+        async with self.writing:
+            if self.ended or (viewer and self.peers[slot] is not viewer):
+                return
+            if self.multi and slot is not None:
+                data["slot"] = str(slot)
+            await send(self.owner, kind, **data)
+
+    def target(self, msg):
+        if not self.multi:
+            return 0
+        slot = field(msg, "slot")
+        if slot not in ("0", "1"):
+            raise ValueError
+        return int(slot)
+
+    def viewer(self, ws):
+        return next((p for p in self.peers if p and p.ws is ws), None)
+
+    def forward(self, data):
+        if self.multi:
+            if len(data) < 2 or data[0] not in (0, 1):
+                raise ValueError
+            slot, frame = data[0], data[1:]
+        else:
+            slot, frame = 0, data
+        peer = self.peers[slot]
+        # Distinguish even a 348-byte final fragment from encrypted audio.
+        if frame[0] == 0x56 and (self.multi or self.owner.state.video):
+            self.rates.check("video", slot, 1500)
+            if peer:
+                peer.fragment(frame)
+            return
+        if len(frame) != FRAME_SIZE:
+            raise ValueError
+        self.rates.check("audio", slot, 320)
+        if peer:
+            peer.frame(frame)
 
     def clear_ticket(self):
         self.ticket = None
@@ -194,17 +480,18 @@ class Session:
         payload = f"BM1|subscriber|{host}|{self.ticket}|{self.key}\n"
         os.write(self.pipe, payload.encode("ascii"))
 
-    async def cancel_invite(self):
+    def cancel_invite(self):
         guest = self.guest
         self.clear_ticket()
-        self.candidate = self.guest = None
-        await close(guest)
+        self.candidate = self.guest = self.inviting = None
+        if guest:
+            self.background(close(guest))
 
-    def closure(self, msg, kind):
-        if "signature" not in msg:
+    def closure(self, msg, kind, suffix=""):
+        if "signature" + suffix not in msg:
             return {}  # Earlier monitors cannot confirm a deliberate stop.
-        challenge = field(msg, "nonce")
-        signature = field(msg, "signature")
+        challenge = field(msg, "nonce" + suffix)
+        signature = field(msg, "signature" + suffix)
         if challenge and len(decode(challenge)) != 32:
             raise ValueError
         verify(self.key, signature, "close", kind, self.id, challenge)
@@ -212,143 +499,113 @@ class Session:
 
     async def control(self, msg):
         kind = field(msg, "type")
-        if kind == "invite" and not self.trusted and not self.guest:
+        slot = self.target(msg) if kind in ("reply", "sound", "kick", "revoke") else None
+        self.rates.check("sound" if kind == "sound" else "control", slot)
+        if kind == "invite":
+            if self.guest or None not in self.trusted:
+                await self.notify("cancelled")
+                return
             self.clear_ticket()
+            self.inviting = self.trusted.index(None)
             self.ticket, self.expires = nonce(), time.monotonic() + INVITATION_TTL
             self.offer_local_copy()
-            await send(self.owner, "invite", ticket=self.ticket)
+            await self.notify("invite", ticket=self.ticket)
         elif kind == "cancel":
-            await self.cancel_invite()
-            await send(self.owner, "cancelled")
-        elif kind == "approve" and self.guest and self.candidate == field(msg, "key"):
+            self.cancel_invite()
+            await self.notify("cancelled")
+        elif kind == "approve":
+            # A candidate can leave just as the owner taps Approve.
+            if not self.guest or self.candidate != field(msg, "key"):
+                return
             if time.monotonic() >= self.expires:
-                await self.cancel_invite()
-                await send(self.owner, "expired")
+                self.cancel_invite()
+                await self.notify("expired")
                 return
-            self.db.trust(self.candidate)
-            self.trusted, self.peer = self.candidate, self.guest
-            self.candidate = self.guest = None
-            await self.paired()
-        elif kind == "revoke":
-            confirmation = self.closure(msg, "revoked")
-            self.db.trust(None)
-            old = self.peer
-            self.peer = self.trusted = self.pending_probe = None
-            self.reset_audio()
-            await self.cancel_invite()
-            await send(old, "revoked", **confirmation)
-            await close(old)
-            await send(self.owner, "revoked")
-        elif kind == "sound":
-            if not self.peer or not self.sound or field(msg, "nonce") != self.answered:
-                return
-            index, report, signature = (field(msg, name) for name in ("index", "sound", "signature"))
-            if not self.answered or index != str(self.progress + 1):
-                raise ValueError
-            verify(self.key, signature, "sound", self.id, self.answered, index, report)
-            self.progress += 1
-            allow = accepts_audio(self.granted, report)
-            self.sending = allow and self.request == self.granted
-            await send(self.peer, "sound", nonce=self.answered, index=index, sound=report, signature=signature)
-        elif kind == "reply":
-            challenge = field(msg, "nonce")
-            if self.peer and challenge == self.pending_probe:
-                signature = field(msg, "signature")
-                details = {}
-                if self.audio:
-                    state, permit, source = (field(msg, name) for name in ("mic", "permit", "source"))
-                    if state not in MIC_STATES or len(decode(permit)) != 32:
-                        raise ValueError
-                    if source and (not self.listen or state not in {"ok", "unchecked"}
-                                   or len(decode(source)) != 91):
-                        raise ValueError
-                    details = dict(mic=state, permit=permit, source=source)
-                    extra = ()
-                    if self.sound:
-                        report = field(msg, "sound")
-                        extra = (self.request, report)
-                        details["sound"] = report
-                    verify(self.key, signature, "reply", self.id, challenge, self.listen, state, permit, source, *extra)
-                    self.sending = not self.sound or accepts_audio(self.request, report)
-                    self.granted = self.request
-                    self.answered = challenge
-                    self.progress = 0
-                    self.permit = permit
-                    self.audio_until = time.monotonic() + LEASE if source else 0
+            slot = self.inviting
+            self.db.trust(self.candidate, slot)
+            self.trusted[slot], guest = self.candidate, self.guest
+            self.candidate = self.guest = self.inviting = None
+            await self.paired(slot, guest)
+        elif kind in ("revoke", "kick"):
+            peer = self.peers[slot]
+            if kind == "revoke":
+                confirmation = self.closure(msg, "revoked")
+                self.db.trust(None, slot)
+                self.trusted[slot] = None
+                if self.inviting == slot:
+                    self.cancel_invite()
+                self.peers[slot] = None
+                if peer:
+                    peer.stop_media()
+                    self.background(peer.finish("revoked", confirmation))
+                await self.notify("revoked", slot)
+            elif peer:
+                self.peers[slot] = None
+                peer.abort()
+                self.background(close(peer.ws))
+                await self.notify("left", slot)
+        elif kind in ("sound", "reply"):
+            peer = self.peers[slot]
+            if peer:
+                if kind == "sound":
+                    peer.sound_event(msg)
                 else:
-                    verify(self.key, signature, "reply", self.id, challenge)
-                self.pending_probe = None
-                await send(self.peer, "reply", nonce=challenge, signature=signature, **details)
+                    peer.reply(msg)
         else:
             raise ValueError
 
-    async def paired(self):
+    async def paired(self, slot, ws):
         binding = {}
         if self.run:
             binding = dict(run=self.run.identifier, sequence=str(self.run.sequence),
                            signature=self.run.signature)
-        self.reset_audio()
-        self.audio = self.owner.state.audio and self.peer.state.audio
-        capability = {"audio": AUDIO} if self.audio else {}
-        self.sound = self.audio and self.owner.state.sound and self.peer.state.sound
-        if self.sound:
+        peer = self.peers[slot] = Viewer(self, slot, ws)
+        capability = {"audio": AUDIO} if peer.audio else {}
+        if peer.sound:
             capability["sound"] = SOUND
+        if peer.video:
+            capability["video"] = VIDEO
         # The owner must see joined before a fast subscriber's first probe.
-        await send(self.owner, "joined", key=self.trusted, **capability)
-        await send(self.peer, "joined", session=self.id, key=self.key, **binding, **capability)
+        await self.notify("joined", slot, viewer=peer, key=peer.key, **capability)
+        if self.peers[slot] is peer:
+            peer.control("joined", session=self.id, key=self.key, **binding, **capability)
 
     async def join(self, ws, key, ticket):
-        if self.peer or key == self.key:
+        if key == self.key:
             raise ValueError
-        if not self.trusted:
-            if not self.ticket or ticket != self.ticket or time.monotonic() >= self.expires:
+        if not ticket and key in self.trusted:
+            slot = self.trusted.index(key)
+            if self.peers[slot]:
+                raise ValueError
+            await self.paired(slot, ws)
+        else:
+            if (not self.ticket or ticket != self.ticket or time.monotonic() >= self.expires
+                    or key in self.db.subscribers()):
                 raise ValueError
             self.clear_ticket()
             self.candidate, self.guest = key, ws
-            await send(self.owner, "candidate", key=key)
             await send(ws, "waiting")
-        elif self.trusted == key and not ticket:
-            self.peer = ws
-            await self.paired()
-        else:
-            raise ValueError
+            if ws is self.guest:
+                await self.notify("candidate", self.inviting, key=key)
 
-    async def probe(self, msg):
-        if field(msg, "type") != "probe":
-            raise ValueError
-        challenge, signature = field(msg, "nonce"), field(msg, "signature")
-        if challenge in self.recent or not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge):
-            raise ValueError
-        details = {}
-        if self.audio:
-            permit, listen = field(msg, "permit"), field(msg, "listen")
-            if self.pending_probe or permit != self.permit or (listen and (not permit or len(decode(listen)) != 91)):
-                raise ValueError
-            details = dict(permit=permit, listen=listen)
-            extra = ()
-            if self.sound:
-                request = field(msg, "sound")
-                sound_request(request, listen, permit)
-                details["sound"] = request
-                extra = (request,)
-            verify(self.trusted, signature, "probe", self.id, challenge, permit, listen, *extra)
-            if not listen or listen != self.listen:
-                self.audio_until = 0
-            self.listen = listen
-            self.request = details.get("sound", "")
-        else:
-            verify(self.trusted, signature, "probe", self.id, challenge)
-        self.recent.append(challenge)
-        self.pending_probe = challenge
-        await send(self.owner, "probe", nonce=challenge, signature=signature, **details)
+    def finish(self, confirmations=None):
+        # Detach everyone synchronously, before a replacement monitor can become ready.
+        self.ended = True
+        self.cancel_invite()
+        peers, self.peers = self.peers, [None] * len(self.peers)
+        for peer in peers:
+            if peer:
+                peer.stop_media()
+        return asyncio.gather(*(peer.finish("ended", confirmations[i]) if confirmations else peer.finish()
+                                for i, peer in enumerate(peers) if peer))
 
 
 def create_app(path=None):
     path = Path(path or state_path())
     db = Registry(path)
     active = None
-    interrupted_peer = None
-    before_restart = db.subscriber()
+    interrupted = set()
+    before_restart = set(db.subscribers())
 
     # Remove a stale, empty FIFO after an unclean shutdown.
     endpoint = path.with_name("invitation")
@@ -362,7 +619,7 @@ def create_app(path=None):
 
     @app.websocket("/v1/standby")
     async def connect(ws: WebSocket):
-        nonlocal active, interrupted_peer, before_restart
+        nonlocal active, interrupted, before_restart
         if not allowed_origin(ws) or ws.url.query:
             await ws.close()
             return
@@ -383,42 +640,40 @@ def create_app(path=None):
             verify(key, field(auth, "signature"), "auth", role, challenge, ticket)
             ws.state.audio = auth.get("audio") == AUDIO
             ws.state.sound = auth.get("sound") == SOUND
+            ws.state.video = auth.get("video") == VIDEO and ws.state.audio and ws.state.sound
+            ws.state.multi = auth.get("multi") == "2"
             if role == "monitor":
                 run = MonitorRun.check(auth, key, channel)
                 previous = active
                 if previous:
                     if key != previous.key or ticket:
                         return
-                    # Only a later connection from this very same local Start
-                    # may replace a socket the Pi still sees on the old network.
                     if not run or not run.follows(previous.run):
                         close_code = 1013
                         return
-                trusted = db.authenticate_owner(key, ticket)
+                db.authenticate_owner(key, ticket)
+                trusted = db.subscribers()
                 if previous:
-                    previous.clear_ticket()
-                interrupted_peer = before_restart = None
+                    retiring = previous.finish()
+                interrupted = before_restart = set()
                 active = session = Session(db, ws, key, trusted, channel, run)
-                await send(ws, "ready", session=session.id, key=trusted or "")
+                fields = dict(multi="2", key2=trusted[1] or "") if session.multi else {}
+                await session.notify("ready", session=session.id, key=trusted[0] or "", **fields)
                 if previous:
-                    await asyncio.gather(close(previous.peer, 1001), close(previous.owner, 1001))
+                    await asyncio.gather(retiring, close(previous.owner, 1001))
             else:
                 session = active
                 if session is None:
-                    # During startup a previously paired subscriber may arrive
-                    # first. The resume hint affects only the retry code. It
-                    # grants no session and expires on the first monitor login.
-                    restarting = auth.get("resume") == "1" and key == before_restart
-                    if not ticket and (key == interrupted_peer or restarting):
+                    # An interrupted subscriber may come back before the monitor.
+                    restarting = auth.get("resume") == "1" and key in before_restart
+                    if not ticket and (key in interrupted or restarting):
                         close_code = 1013
                     return
-                if session.peer and key == session.trusted and not ticket and ws.state.audio:
-                    # An interrupted subscriber may race its old socket.
+                if not ticket and key in session.trusted and session.peers[session.trusted.index(key)] and ws.state.audio:
                     close_code = 1013
                     return
                 await session.join(ws, key, ticket)
 
-            start, count, frames, events = time.monotonic(), 0, 0, 0
             while active is session:
                 if ws is session.guest:
                     # Wait for the owner's approval or the next message. Idle guests expire.
@@ -426,43 +681,30 @@ def create_app(path=None):
                     try:
                         msg = await asyncio.wait_for(receive(ws), timeout)
                     except asyncio.TimeoutError:
-                        if ws is session.peer:
+                        if session.viewer(ws):
                             continue
                         raise
                 else:
                     msg = await receive(ws, media=ws is session.owner and ws.state.audio)
                 if active is not session:
                     break
-                if time.monotonic() - start > 10:
-                    start, count, frames, events = time.monotonic(), 0, 0, 0
                 if isinstance(msg, bytes):
-                    frames += 1
-                    if frames > 320:
-                        raise ValueError
-                    await session.forward(msg)
+                    session.forward(msg)
                     continue
-                # Level updates and sound transitions have their own budget
-                # so an open settings panel cannot crowd out heartbeat replies.
-                if ws is session.owner and session.sound and msg.get("type") == "sound":
-                    events += 1
-                    if events > 40:
-                        raise ValueError
-                    await session.control(msg)
-                    continue
-                count += 1
-                if count > 40:
-                    raise ValueError
                 if ws is session.owner:
                     if msg.get("type") == "stop":
-                        confirmation = session.closure(msg, "ended")
+                        confirmations = [session.closure(msg, "ended")]
+                        if session.multi:
+                            confirmations.append(session.closure(msg, "ended", "2"))
                         active = None
-                        await send(session.peer, "ended", **confirmation)
+                        await session.finish(confirmations)
                         break
                     await session.control(msg)
-                elif ws is session.peer:
-                    await session.probe(msg)
                 else:
-                    raise ValueError
+                    peer = session.viewer(ws)
+                    if not peer:
+                        raise ValueError
+                    await peer.probe(msg)
         except (ValueError, KeyError, TypeError, RecursionError, asyncio.TimeoutError,
                 WebSocketDisconnect, OSError):
             pass
@@ -470,17 +712,15 @@ def create_app(path=None):
             if session and ws is session.owner:
                 if active is session:
                     active = None
-                    # Explicit Stop already removed the active session above.
-                    interrupted_peer = session.trusted
-                await session.cancel_invite()
-                await close(session.peer, 1001)
-            elif session and ws is session.peer:
-                session.peer = session.pending_probe = None
-                session.reset_audio()
-                await send(session.owner, "left")
+                    interrupted = set(session.trusted)
+                    await session.finish()
+            elif session and (peer := session.viewer(ws)):
+                session.peers[peer.slot] = None
+                peer.abort()
+                await session.notify("left", peer.slot)
             elif session and ws is session.guest:
-                session.candidate = session.guest = None
-                await send(session.owner, "cancelled")
+                session.cancel_invite()
+                await session.notify("cancelled")
             await close(ws, close_code)
 
     return app

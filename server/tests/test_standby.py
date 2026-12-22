@@ -586,3 +586,342 @@ class Tests(unittest.IsolatedAsyncioTestCase):
                    signature=self.owner.sign("sound", self.session, old, "1", report))
         await mon.send(bytes(348))
         await self.sound_exchange(mon, sub)
+
+    def test_existing_database_migrates_in_place_and_retains_slots(self):
+        path = self.path.with_name("older.sqlite3")
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("CREATE TABLE devices (id INTEGER PRIMARY KEY CHECK(id=1), "
+                       "owner TEXT, subscriber TEXT, digest BLOB, expires INTEGER)")
+            db.execute("INSERT INTO devices VALUES(1, ?, ?, NULL, NULL)", (self.owner.key, self.sub.key))
+        inode = path.stat().st_ino
+        registry = Registry(path)
+        self.assertEqual(registry.authenticate_owner(self.owner.key, ""), self.sub.key)
+        self.assertEqual(registry.subscribers(), (self.sub.key, None))
+        with self.assertRaises(ValueError):
+            registry.trust(self.sub.key, 1)
+        second = Phone()
+        registry.trust(second.key, 1)
+        registry.trust(None, 0)
+        self.assertEqual(Registry(path).subscribers(), (None, second.key))
+        self.assertEqual(path.stat().st_ino, inode)
+        # A local reset from an older checkout must clear the second pairing too.
+        with closing(sqlite3.connect(path)) as db, db:
+            db.execute("UPDATE devices SET owner=NULL, subscriber=NULL WHERE id=1")
+        self.assertEqual(registry.subscribers(), (None, None))
+
+    async def multi_monitor(self, ticket="", run=None, sequence=0, media=True):
+        mon, challenge = await self.handshake()
+        capabilities = dict(audio="ima1", sound="gate1", video="jpg1") if media else {}
+        await send(mon, "auth", **self.owner.monitor_auth(challenge, run or nonce(), sequence, ticket),
+                   multi="2", **capabilities)
+        ready = await read(mon, "ready")
+        self.assertEqual(ready["multi"], "2")
+        self.assertEqual((ready["key"], ready["key2"]), tuple(key or "" for key in self.db.subscribers()))
+        self.session = ready["session"]
+        return mon
+
+    async def candidate(self, mon, phone, slot):
+        await send(mon, "invite")
+        ticket = (await read(mon, "invite"))["ticket"]
+        guest = await self.login(phone, ticket=ticket)
+        await read(guest, "waiting")
+        self.assertEqual(await read(mon, "candidate"), dict(type="candidate", key=phone.key, slot=str(slot)))
+        return guest
+
+    async def approve(self, mon, guest, phone, slot):
+        await send(mon, "approve", key=phone.key)
+        self.assertEqual((await read(mon, "joined"))["slot"], str(slot))
+        joined = await read(guest, "joined")
+        self.assertNotIn("slot", joined)
+        self.assertNotIn("video", joined)
+        self.assertEqual(joined["key"], self.owner.key)
+
+    async def test_individual_approval_rejection_and_revocation(self):
+        first, second = self.sub, Phone()
+        mon = await self.multi_monitor(self.db.issue(), media=False)
+        a = await self.candidate(mon, first, 0)
+        await self.approve(mon, a, first, 0)
+        refused = await self.candidate(mon, second, 1)
+        await send(mon, "cancel")
+        await read(mon, "cancelled")
+        await self.denied(refused)
+        await self.denied(await self.login(second))
+        await self.denied(await self.login(first))
+        b = await self.candidate(mon, second, 1)
+        # A pending approval must not block an already trusted device.
+        n = nonce()
+        await send(a, "probe", nonce=n, signature=first.sign("probe", self.session, n))
+        self.assertEqual((await read(mon, "probe"))["slot"], "0")
+        await send(mon, "reply", slot="0", nonce=n, signature=self.owner.sign("reply", self.session, n))
+        await read(a, "reply")
+        await self.approve(mon, b, second, 1)
+        await self.denied(await self.login(Phone()))
+        await send(mon, "invite")
+        await read(mon, "cancelled")
+        signature = self.owner.sign("close", "revoked", self.session, n)
+        await send(mon, "revoke", slot="0", nonce=n, signature=signature)
+        self.assertEqual((await read(mon, "revoked"))["slot"], "0")
+        self.assertEqual((await read(a, "revoked"))["signature"], signature)
+        await self.denied(a)
+        await self.denied(await self.login(first))
+        self.assertEqual(self.db.subscribers(), (None, second.key))
+        replacement = Phone()
+        c = await self.candidate(mon, replacement, 0)
+        await self.approve(mon, c, replacement, 0)
+        self.assertEqual(self.db.subscribers(), (replacement.key, second.key))
+        await send(mon, "kick", slot="1")
+        await self.denied(b)
+        self.assertEqual((await read(mon, "left"))["slot"], "1")
+        again = await self.login(second)
+        await read(again, "joined")
+        self.assertEqual((await read(mon, "joined"))["slot"], "1")
+        await send(mon, "stop")
+        await read(c, "ended")
+        await read(again, "ended")
+
+    async def test_older_monitor_uses_only_original_pairing(self):
+        other = Phone()
+        self.db.authenticate_owner(self.owner.key, self.db.issue())
+        self.db.trust(self.sub.key)
+        self.db.trust(other.key, 1)
+        mon = await self.login(self.owner, "monitor")
+        ready = await read(mon, "ready")
+        self.assertEqual(ready["key"], self.sub.key)
+        self.assertNotIn("multi", ready)
+        self.assertNotIn("key2", ready)
+        await self.denied(await self.login(other))
+        first = await self.login(self.sub)
+        await read(first, "joined")
+        self.assertNotIn("slot", await read(mon, "joined"))
+        await send(mon, "revoke")
+        await read(mon, "revoked")
+        self.assertEqual(self.db.subscribers(), (None, other.key))
+
+    async def video_join(self, mon, slot):
+        ws, challenge = await self.open()
+        await send(ws, "auth", **self.devices[slot].auth("subscriber", challenge),
+                   audio="ima1", sound="gate1", video="jpg1")
+        joined = await read(mon, "joined")
+        self.assertEqual((joined["slot"], joined["video"]), (str(slot), "jpg1"))
+        self.assertEqual((await read(ws, "joined"))["video"], "jpg1")
+        return ws
+
+    async def dual(self):
+        self.devices = self.sub, Phone()
+        self.run_id = nonce()
+        self.db.authenticate_owner(self.owner.key, self.db.issue())
+        for slot, phone in enumerate(self.devices):
+            self.db.trust(phone.key, slot)
+        mon = await self.multi_monitor(run=self.run_id)
+        return mon, await self.video_join(mon, 0), await self.video_join(mon, 1)
+
+    async def video_probe(self, mon, sub, slot, permit, listen="", watch=""):
+        n = nonce()
+        mode = "live,0" if listen else "idle,0"
+        await send(sub, "probe", nonce=n, permit=permit, listen=listen, sound=mode, watch=watch,
+                   signature=self.devices[slot].sign("probe", self.session, n, permit, listen, mode, watch))
+        probe = await read(mon, "probe")
+        self.assertEqual((probe["slot"], probe["watch"], probe["nonce"]), (str(slot), watch, n))
+        return probe
+
+    async def video_reply(self, mon, sub, probe, camera=None):
+        n, permit = probe["nonce"], nonce()
+        listen, watch = probe["listen"], probe["watch"]
+        camera = camera or ("ok" if watch else "idle")
+        source = Phone().key if listen else ""
+        image = Phone().key if watch and camera in ("ok", "starting") else ""
+        report = "-35,400,10,0,0,0,-96"
+        sig = self.owner.sign("reply", self.session, n, listen, "ok", permit, source,
+                              probe["sound"], report, watch, camera, image)
+        await send(mon, "reply", nonce=n, slot=probe["slot"], permit=permit, source=source,
+                   mic="ok", sound=report, camera=camera, image=image, signature=sig)
+        reply = await read(sub, "reply")
+        self.assertEqual((reply["nonce"], reply["image"], reply["signature"]), (n, image, sig))
+        self.assertNotIn("slot", reply)
+        return permit
+
+    async def grant(self, mon, sub, slot, permit="", listen="", watch="", camera=None):
+        probe = await self.video_probe(mon, sub, slot, permit, listen, watch)
+        return await self.video_reply(mon, sub, probe, camera)
+
+    @staticmethod
+    def fragment(counter=1, index=0, total=1, size=337):
+        # The default deliberately matches the length of one audio packet.
+        return bytes((0x56, index, total)) + counter.to_bytes(4, "big") + bytes(4 + size)
+
+    async def test_independent_video_audio_and_stop_confirmations(self):
+        mon, a, b = await self.dual()
+        picture, audio = self.fragment(), bytes(348)
+        for prefix in (b"\x00", b"\x01"):
+            await mon.send(prefix + picture)
+            await mon.send(prefix + audio)
+        first = await self.grant(mon, a, 0)
+        second = await self.grant(mon, b, 1)
+        first = await self.grant(mon, a, 0, first, watch=Phone().key, camera="starting")
+        second = await self.grant(mon, b, 1, second, listen=Phone().key)
+        await mon.send(b"\x00" + audio)
+        await mon.send(b"\x01" + picture)
+        await mon.send(b"\x00" + picture)
+        await mon.send(b"\x01" + audio)
+        self.assertEqual(await asyncio.wait_for(a.recv(), 1), picture)
+        self.assertEqual(await asyncio.wait_for(b.recv(), 1), audio)
+        await mon.send(b"\x00" + picture)  # Do not replay a frame.
+        for part in (self.fragment(2, 0, 2, 2000), self.fragment(2, 1, 2, 1)):
+            await mon.send(b"\x00" + part)
+            self.assertEqual(await asyncio.wait_for(a.recv(), 1), part)
+        probes = []
+        for slot, (sub, permit) in enumerate(((a, first), (b, second))):
+            probe = await self.video_probe(mon, sub, slot, permit)
+            await self.video_reply(mon, sub, probe)
+            probes.append(probe["nonce"])
+        sigs = [self.owner.sign("close", "ended", self.session, n) for n in probes]
+        await send(mon, "stop", nonce=probes[0], signature=sigs[0], nonce2=probes[1], signature2=sigs[1])
+        for sub, n, sig in zip((a, b), probes, sigs):
+            self.assertEqual(await read(sub, "ended"), dict(type="ended", nonce=n, signature=sig))
+            await self.denied(sub)
+
+    async def test_watch_change_error_and_expiry_cut_only_video(self):
+        mon, a, b = await self.dual()
+        permit = await self.grant(mon, a, 0)
+        first, next_watch, listen = Phone().key, Phone().key, Phone().key
+        permit = await self.grant(mon, a, 0, permit, listen, first)
+        probe = await self.video_probe(mon, a, 0, permit, listen, next_watch)
+        await mon.send(b"\x00" + self.fragment())
+        await mon.send(b"\x00" + bytes(348))
+        self.assertEqual(await asyncio.wait_for(a.recv(), 1), bytes(348))
+        permit = await self.video_reply(mon, a, probe, camera="error")
+        await mon.send(b"\x00" + self.fragment())
+        with patch("standby.LEASE", 0):
+            permit = await self.grant(mon, a, 0, permit, watch=next_watch)
+        await mon.send(b"\x00" + self.fragment())
+        await self.grant(mon, a, 0, permit)
+        await self.grant(mon, b, 1)
+
+    async def test_invalid_watch_and_unsigned_change_remove_only_the_sender(self):
+        mon, a, b = await self.dual()
+        second = await self.grant(mon, b, 1)
+        for permit, signed in (("", True), (second, True), (None, False)):
+            if permit is None:
+                permit = await self.grant(mon, a, 0)
+            n, key = nonce(), Phone().key
+            await send(a, "probe", nonce=n, permit=permit, listen="", sound="idle,0", watch=key,
+                       signature=self.sub.sign("probe", self.session, n, permit, "", "idle,0", key if signed else ""))
+            await self.denied(a)
+            self.assertEqual((await read(mon, "left"))["slot"], "0")
+            second = await self.grant(mon, b, 1, second)
+            a = await self.video_join(mon, 0)
+
+    async def test_monitor_handoff_drops_both_grants_and_preserves_pairings(self):
+        mon, a, b = await self.dual()
+        for slot, ws in enumerate((a, b)):
+            permit = await self.grant(mon, ws, slot)
+            await self.grant(mon, ws, slot, permit, Phone().key, Phone().key)
+        new = await self.multi_monitor(run=self.run_id, sequence=1)
+        for old in (mon, a, b):
+            await self.denied(old)
+        for slot in (1, 0):
+            ws = await self.video_join(new, slot)
+            await new.send(bytes([slot]) + self.fragment())
+            await new.send(bytes([slot]) + bytes(348))
+            await self.grant(new, ws, slot)
+
+    async def test_blocked_video_never_stalls_the_other_viewer_or_floods_warnings(self):
+        from standby import WebSocket
+        mon, a, b = await self.dual()
+        for slot, ws in enumerate((a, b)):
+            permit = await self.grant(mon, ws, slot)
+            await self.grant(mon, ws, slot, permit, Phone().key, Phone().key)
+        original = WebSocket.send_bytes
+        entered = asyncio.Event()
+        stalled = self.fragment(size=50)
+
+        async def send_with_stall(ws, data):
+            if data == stalled:
+                entered.set()
+                await asyncio.Event().wait()
+            await original(ws, data)
+
+        with patch.object(WebSocket, "send_bytes", send_with_stall):
+            await mon.send(b"\x00" + stalled)
+            await asyncio.wait_for(entered.wait(), 1)
+            await mon.send(b"\x01" + self.fragment())
+            await mon.send(b"\x01" + bytes(348))
+            packets = [await asyncio.wait_for(b.recv(), 1) for _ in range(2)]
+            self.assertCountEqual(packets, [self.fragment(), bytes(348)])
+            self.assertEqual((await read(mon, "congested"))["slot"], "0")
+            stalled = self.fragment(2, size=50)
+            await mon.send(b"\x00" + stalled)
+            await mon.send(b"\x00" + bytes(348))
+            self.assertEqual(await asyncio.wait_for(a.recv(), 1), bytes(348))
+            await b.close()
+            self.assertEqual((await read(mon, "left"))["slot"], "1")
+
+    async def test_queued_media_cannot_follow_a_new_grant_or_survive_revoke(self):
+        from types import SimpleNamespace
+        from standby import Session, Viewer
+
+        class Sink:
+            headers = {}
+            state = SimpleNamespace(audio=True, sound=True, video=True, multi=True)
+
+            def __init__(self):
+                self.sent = asyncio.Queue()
+                self.blocked = asyncio.Event()
+                self.release = asyncio.Event()
+
+            async def send_json(self, msg):
+                if msg["type"] == "sound":
+                    self.blocked.set()
+                    await self.release.wait()
+                await self.sent.put(msg["type"])
+
+            async def send_bytes(self, data):
+                await self.sent.put(data)
+
+            async def close(self, code):
+                await self.sent.put("closed")
+
+        owner, slow = Sink(), Sink()
+        self.db.authenticate_owner(self.owner.key, self.db.issue())
+        self.db.trust(self.sub.key)
+        session = Session(self.db, owner, self.owner.key, self.db.subscribers(), nonce(), None)
+        peer = session.peers[0] = Viewer(session, 0, slow)
+        self.addCleanup(peer.abort)
+        peer.listen, peer.watch, peer.request = Phone().key, Phone().key, "live,0"
+
+        def rotate():
+            n = peer.pending_probe = nonce()
+            permit, source, image = nonce(), Phone().key, Phone().key
+            report = "-35,400,10,0,0,0,-96"
+            sig = self.owner.sign("reply", session.id, n, peer.listen, "ok", permit, source,
+                                  peer.request, report, peer.watch, "ok", image)
+            peer.reply(dict(nonce=n, permit=permit, mic="ok", source=source, sound=report,
+                            camera="ok", image=image, signature=sig))
+
+        async def hold_and_enqueue():
+            slow.release.clear()
+            slow.blocked.clear()
+            peer.control("sound")
+            await asyncio.wait_for(slow.blocked.wait(), 1)
+            peer.frame(bytes(348))
+            peer.fragment(self.fragment(2))
+            self.assertTrue(peer.blocks and peer.picture)
+
+        async def expect(*items):
+            for item in items:
+                self.assertEqual(await asyncio.wait_for(slow.sent.get(), 1), item)
+
+        rotate()
+        await expect("reply")
+        await hold_and_enqueue()
+        rotate()
+        peer.frame(b"n" * 348)
+        peer.fragment(self.fragment(1))
+        slow.release.set()
+        await expect("sound", "reply", b"n" * 348, self.fragment(1))
+        await hold_and_enqueue()
+        await session.control(dict(type="revoke", slot="0"))
+        slow.release.set()
+        await expect("sound", "revoked", "closed")
+        self.assertFalse(peer.blocks or peer.picture)
+        self.assertIsNone(session.peers[0])

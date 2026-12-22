@@ -1,5 +1,6 @@
 # Render this template for a dedicated site inside nginx's http context.
-limit_req_zone $binary_remote_addr zone=bm_handshakes:1m rate=2r/s;
+# A monitor and both viewers may reconnect together behind one router.
+limit_req_zone $binary_remote_addr zone=bm_handshakes:1m rate=4r/s;
 limit_conn_zone $binary_remote_addr zone=bm_peers:1m;
 
 server {
@@ -22,8 +23,8 @@ server {
     }
 
     location = /v1/standby {
-        limit_req zone=bm_handshakes burst=8 nodelay;
-        limit_conn bm_peers 8;
+        limit_req zone=bm_handshakes burst=12 nodelay;
+        limit_conn bm_peers 12;
         proxy_http_version 1.1;
         proxy_set_header X-Standby-Origin "https://monitor.example.com";
         proxy_set_header Upgrade $http_upgrade;

@@ -33,7 +33,7 @@ def decode(value):
     return data
 
 
-def verify(public, signature, *fields):
+def public_key(public):
     der = decode(public)
     if len(der) != 91:
         raise ValueError
@@ -45,6 +45,11 @@ def verify(public, signature, *fields):
         raise ValueError
     if key.public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo) != der:
         raise ValueError
+    return key
+
+
+def verify(public, signature, *fields):
+    key = public_key(public)
     try:
         key.verify(decode(signature), "|".join(("BM1", *fields)).encode("ascii"),
                    ec.ECDSA(hashes.SHA256()))
@@ -61,8 +66,15 @@ class Registry:
     def __init__(self, path):
         self.path = path
         with closing(sqlite3.connect(path)) as db, db:
+            db.execute("BEGIN IMMEDIATE")
             db.execute("CREATE TABLE IF NOT EXISTS devices (id INTEGER PRIMARY KEY CHECK(id=1), "
-                       "owner TEXT, subscriber TEXT, digest BLOB, expires INTEGER)")
+                       "owner TEXT, subscriber TEXT, digest BLOB, expires INTEGER, subscriber2 TEXT)")
+            # Keep the original key in slot 0. Never shift a remaining key on revocation.
+            if "subscriber2" not in {row[1] for row in db.execute("PRAGMA table_info(devices)")}:
+                db.execute("ALTER TABLE devices ADD COLUMN subscriber2 TEXT")
+            # A reset with an older installed helper must invalidate the second key too.
+            db.execute("CREATE TRIGGER IF NOT EXISTS forget_secondary AFTER UPDATE OF owner ON devices "
+                       "WHEN NEW.owner IS NULL BEGIN UPDATE devices SET subscriber2=NULL WHERE id=1; END")
             db.execute("INSERT OR IGNORE INTO devices(id) VALUES(1)")
 
     def issue(self, *, reset_pairing=False):
@@ -70,7 +82,7 @@ class Registry:
         with closing(sqlite3.connect(self.path)) as db, db:
             if reset_pairing:
                 # The local reset and the new setup ticket commit together.
-                db.execute("UPDATE devices SET owner=NULL, subscriber=NULL WHERE id=1")
+                db.execute("UPDATE devices SET owner=NULL, subscriber=NULL, subscriber2=NULL WHERE id=1")
             result = db.execute("UPDATE devices SET digest=?, expires=? WHERE owner IS NULL",
                                 (hashlib.sha256(token.encode()).digest(), int(time.time()) + 300))
             if not result.rowcount:
@@ -92,12 +104,24 @@ class Registry:
             return subscriber
 
     def subscriber(self):
-        with closing(sqlite3.connect(self.path)) as db:
-            return db.execute("SELECT subscriber FROM devices WHERE id=1").fetchone()[0]
+        return self.subscribers()[0]
 
-    def trust(self, key):
+    def subscribers(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT subscriber, subscriber2 FROM devices WHERE id=1").fetchone()
+
+    def trust(self, key, slot=0):
+        if slot not in (0, 1):
+            raise ValueError
         with closing(sqlite3.connect(self.path)) as db, db:
-            db.execute("UPDATE devices SET subscriber=?", (key,))
+            db.execute("BEGIN IMMEDIATE")
+            owner, first, second = db.execute(
+                "SELECT owner, subscriber, subscriber2 FROM devices WHERE id=1").fetchone()
+            keys = [first, second]
+            if key and (not owner or keys[slot] or key in (owner, keys[1 - slot])):
+                raise ValueError("This device or slot is already paired.")
+            keys[slot] = key
+            db.execute("UPDATE devices SET subscriber=?, subscriber2=? WHERE id=1", keys)
 
 
 if __name__ == "__main__":
@@ -106,7 +130,7 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Enroll the first monitor. Run on the Pi.")
     parser.add_argument("hostname", help="Dedicated HTTPS hostname without a scheme, port or path")
     parser.add_argument("--reset-pairing", action="store_true",
-                        help="Clear the monitor and subscriber before enrollment. Stop the relay first.")
+                        help="Clear the monitor and all subscribers before enrollment. Stop the relay first.")
     args = parser.parse_args()
     host = args.hostname.lower()
     if not re.fullmatch(r"(?=.{1,253}$)(?:[a-z0-9][a-z0-9-]{0,62}\.)+[a-z]{2,63}", host):
