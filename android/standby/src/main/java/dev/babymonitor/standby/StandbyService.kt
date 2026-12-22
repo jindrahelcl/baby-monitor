@@ -14,6 +14,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import okhttp3.WebSocket
 
@@ -33,6 +34,17 @@ class StandbyService : Service() {
     private val store by lazy { Store(this) }
     private var wake: PowerManager.WakeLock? = null
     private var notified = ""
+    private var output: AlarmOutput? = null
+    private var incident = 0L
+    private var nextPulse = 0L
+    private var nextCheck = 0L
+    private var previousAlarm = ""
+    internal var settings = ""
+        private set
+    internal var alarmProblem = ""
+        private set
+    internal var alarmHistory = ""
+        private set
     internal var observer: (() -> Unit)? = null
     internal var link: Link? = null
         private set
@@ -47,10 +59,16 @@ class StandbyService : Service() {
     internal val starting get() = pending != null
 
     internal fun start(config: Config, ticket: String, id: Identity, transport: WebSocket.Factory = standbyClient,
-                       microphone: Boolean = false) {
+                       microphone: Boolean = false, alarmOutput: AlarmOutput? = null) {
         require(!microphone || config.role == MONITOR)
         if (link != null || starting) return
         result = ""
+        output = if (config.role == SUB) alarmOutput ?: AlarmPulse(this) else null
+        settings = ""
+        alarmProblem = ""
+        alarmHistory = ""
+        previousAlarm = ""
+        nextCheck = 0L
         screenOffProofs = 0
         pending = Link(config, ticket, id, store, ::publish, ::finish, transport,
             proof = { if (!power.isInteractive) screenOffProofs++ },
@@ -59,11 +77,17 @@ class StandbyService : Service() {
             startForegroundService(Intent(this, StandbyService::class.java).setAction(START))
         } catch (e: RuntimeException) {
             pending = null
+            output = null
             throw e
         }
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACK) {
+            if (incident != 0L && intent.getLongExtra(INCIDENT, 0) == incident) acknowledge()
+            if (link == null && !starting) stopSelf(startId)
+            return START_NOT_STICKY
+        }
         if (intent?.action == STOP) {
             pending = null
             link?.stop() ?: stopSelf(startId)
@@ -105,6 +129,7 @@ class StandbyService : Service() {
             next.audio.input?.start(next::capture)
             watchNetwork(next)
             next.start()
+            if (link === next && next.config.role == SUB) checkSubscriber()
         } catch (_: RuntimeException) {
             next.audio.close()
             finish("Could not start. Open the app and check permissions.")
@@ -112,6 +137,83 @@ class StandbyService : Service() {
         }
         observer?.invoke()
         return START_NOT_STICKY
+    }
+
+    // Independent of the socket handler. Closing a WebSocket cancels its
+    // callbacks, but must never cancel an alarm deadline or an active alarm.
+    private fun checkSubscriber() {
+        val current = link ?: return
+        if (current.config.role != SUB) return
+        if (syncAlarm(current)) publishStatus(current)
+        main.postDelayed(::checkSubscriber, 500)
+    }
+
+    private val endPulse = Runnable { output?.stop() }
+
+    private fun syncAlarm(current: Link): Boolean {
+        val player = output ?: return false
+        val now = SystemClock.elapsedRealtime()
+        val watch = current.watch
+        current.sampleAlarm(now)
+        if (now >= nextCheck) {
+            settings = player.check(watch.options)
+            nextCheck = now + 5000
+        }
+        if (watch.ringing) {
+            if (incident == 0L) {
+                incident = SystemClock.elapsedRealtimeNanos().coerceAtLeast(1)
+                nextPulse = now
+                alarmHistory = if (watch.testRinging) "Test alarm attempted · Check that you heard or felt it."
+                    else "Last alarm · " + watch.failure!!.label
+            }
+            if (now >= nextPulse) {
+                alarmProblem = player.play(watch.options)
+                main.removeCallbacks(endPulse)
+                main.postDelayed(endPulse, 1100)
+                nextPulse = now + 3500
+            }
+        } else if (incident != 0L) {
+            incident = 0L
+            main.removeCallbacks(endPulse)
+            player.stop()
+        }
+        val state = listOf(watch.summary(), alarmProblem, settings, alarmHistory).joinToString()
+        if (previousAlarm == state) return false
+        previousAlarm = state
+        return true
+    }
+
+    internal fun configure(options: AlarmOptions) {
+        val current = link ?: return
+        if (current.config.role != SUB) return
+        current.watch.configure(options)
+        nextCheck = 0L
+        alarmProblem = ""
+        publish()
+    }
+
+    internal fun testAlarm() {
+        val current = link ?: return
+        if (current.config.role != SUB || !current.connected || current.watch.armed) return
+        current.watch.test(SystemClock.elapsedRealtime())
+        alarmHistory = ""
+        alarmProblem = ""
+        publish()
+    }
+
+    internal fun acknowledge() {
+        val current = link ?: return
+        if (current.config.role != SUB) return
+        current.watch.acknowledge()
+        publish()
+    }
+
+    internal fun disarm() {
+        val current = link ?: return
+        if (current.config.role != SUB) return
+        current.watch.reset()
+        alarmProblem = ""
+        if (current.terminal) current.stop() else publish()
     }
 
     private fun watchNetwork(current: Link) {
@@ -152,7 +254,7 @@ class StandbyService : Service() {
             PendingIntent.FLAG_IMMUTABLE)
         val stop = PendingIntent.getService(this, 1,
             Intent(this, StandbyService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
-        return NotificationCompat.Builder(this, CHANNEL)
+        val builder = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.status)
             .setContentTitle(when {
                 link?.audio?.input != null -> "Baby Monitor · Microphone"
@@ -160,19 +262,38 @@ class StandbyService : Service() {
                 else -> "Baby Monitor · Standby"
             })
             .setContentText(status)
+            .setStyle(NotificationCompat.BigTextStyle().bigText(status))
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(open)
             .setSilent(true).setOnlyAlertOnce(true).setOngoing(true)
             .setForegroundServiceBehavior(NotificationCompat.FOREGROUND_SERVICE_IMMEDIATE)
-            .addAction(R.drawable.status, "Stop", stop)
-            .build()
+        if (incident != 0L && link?.config?.role == SUB) {
+            val ack = PendingIntent.getService(this, incident.hashCode(),
+                Intent(this, StandbyService::class.java).setAction(ACK).putExtra(INCIDENT, incident),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            builder.setCategory(NotificationCompat.CATEGORY_ALARM)
+                .addAction(R.drawable.status, "Silence", ack)
+        }
+        return builder.addAction(R.drawable.status,
+            if (link?.config?.role == SUB) "Disconnect" else "Stop", stop).build()
     }
 
-    private fun detail(current: Link) =
-        listOf(current.audio.describe(), current.status).filter { it.isNotEmpty() }.joinToString(" · ")
+    private fun detail(current: Link): String {
+        val watch = current.watch
+        val alarm = if (current.config.role == SUB && (watch.armed || watch.testing)) watch.summary() else ""
+        val checks = if (alarm.isNotEmpty()) settings else ""
+        return listOf(alarm, alarmProblem, current.audio.describe(), current.status, checks)
+            .filter { it.isNotEmpty() }.joinToString(" · ")
+    }
 
     private fun publish() {
-        val status = detail(link ?: return)
+        val current = link ?: return
+        syncAlarm(current)
+        publishStatus(current)
+    }
+
+    private fun publishStatus(current: Link) {
+        val status = detail(current)
         if (notified != status && notifications.areNotificationsEnabled()) {
             notifications.notify(NOTICE, notification(status))
             notified = status
@@ -190,6 +311,9 @@ class StandbyService : Service() {
     }
 
     private fun release() {
+        incident = 0L
+        output?.stop()
+        output = null
         networkObserver?.let { connectivity?.unregisterNetworkCallback(it) }
         networkObserver = null
         main.removeCallbacksAndMessages(null)
@@ -208,6 +332,8 @@ class StandbyService : Service() {
     companion object {
         internal const val START = "start"
         internal const val STOP = "stop"
+        internal const val ACK = "silence"
+        private const val INCIDENT = "incident"
         private const val CHANNEL = "standby"
         private const val NOTICE = 1
     }

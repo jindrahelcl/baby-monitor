@@ -88,6 +88,10 @@ class Registry:
                 raise ValueError
             return subscriber
 
+    def subscriber(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return db.execute("SELECT subscriber FROM devices WHERE id=1").fetchone()[0]
+
     def trust(self, key):
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("UPDATE devices SET subscriber=?", (key,))

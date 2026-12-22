@@ -1,5 +1,6 @@
 import { encode, decode, message, requireValid } from "./wire.js";
 import { Listener, micStates } from "./audio.js";
+import { LossAlarm } from "./alarm.js";
 
 const algorithm = { name: "ECDSA", namedCurve: "P-256" };
 const signing = { name: "ECDSA", hash: "SHA-256" };
@@ -74,6 +75,7 @@ export class Link {
     this.update = update;
     this.retries = 0;
     this.listener = new Listener();
+    this.alarm = new LossAlarm();
     this.open(ticket);
     this.timer = setInterval(() => this.tick(), 250);
   }
@@ -91,6 +93,7 @@ export class Link {
   }
 
   finish(reason) {
+    const confirmed = this.attempt?.confirmed;
     this.attempt = null;
     this.listener.clear();
     if (this.session && ["timeout", "lost", "away"].includes(reason)) {
@@ -99,7 +102,15 @@ export class Link {
       this.update("retrying", this.retries);
       return;
     }
+    if (this.alarm.armed && reason !== "disconnected" && !confirmed) {
+      this.terminal = true;
+      this.listener.stop();
+      this.update("unconfirmed", reason);
+      this.observeAlarm(Date.now());
+      return;
+    }
     this.closed = true;
+    this.alarm.stop();
     this.listener.stop();
     clearInterval(this.timer);
     this.update(reason);
@@ -109,6 +120,35 @@ export class Link {
     if (this.closed) return;
     if (this.attempt) this.attempt.close();
     else this.finish("disconnected");
+  }
+
+  async toggleAlarm(seconds) {
+    if (this.alarm.armed) {
+      this.alarm.stop();
+      if (this.terminal) return this.close();
+      this.update("alarm", null);
+      return;
+    }
+    const attempt = this.attempt;
+    if (!attempt?.proof || Date.now() - attempt.proof >= warningMs) return;
+    try {
+      await this.alarm.arm(seconds, attempt.proof, attempt.audio);
+      if (!this.closed) this.observeAlarm(Date.now());
+    } catch {
+      if (!this.closed) this.update("alarmError");
+    }
+  }
+
+  observeAlarm(now) {
+    if (!this.alarm.armed) return;
+    const { last, key } = this.listener;
+    this.update("alarm", this.alarm.observe(now, this.attempt?.proof, this.attempt?.mic,
+      !!key, last, this.terminal));
+  }
+
+  acknowledge() {
+    this.alarm.acknowledge();
+    this.observeAlarm(Date.now());
   }
 
   async toggleListening() {
@@ -132,6 +172,8 @@ export class Link {
     if (this.closed) return;
     const now = Date.now();
     if (this.lastReply) this.update("age", Math.max(0, now - this.lastReply));
+    this.observeAlarm(now);
+    if (this.terminal) return;
     if (this.attempt?.mic) this.update("audio", this.listener.status(this.attempt.mic));
     if (this.attempt) return this.attempt.tick(now);
     if (now < this.retryAt) return;
@@ -197,8 +239,9 @@ class Attempt {
       const ticket = this.ticket;
       this.ticket = "";
       this.state = ticket ? "pairing" : "returning";
-      return this.send("auth", { role: "subscriber", key: this.device.key, ticket, audio: "ima1" },
-        "subscriber", msg.nonce, ticket);
+      const auth = { role: "subscriber", key: this.device.key, ticket, audio: "ima1" };
+      if (this.expectedSession) auth.resume = "1";
+      return this.send("auth", auth, "subscriber", msg.nonce, ticket);
     }
     if (msg.type === "waiting" && this.state === "pairing") {
       this.state = "waiting";
@@ -220,7 +263,15 @@ class Attempt {
       return this.probe();
     }
     requireValid(this.state === "joined");
-    if (msg.type === "ended" || msg.type === "revoked") return this.close(msg.type);
+    if (msg.type === "ended" || msg.type === "revoked") {
+      if (msg.signature !== undefined) {
+        requireValid(msg.nonce === (this.answered || ""));
+        requireValid(await crypto.subtle.verify(signing, this.device.monitor, decode(msg.signature, 64),
+          message("close", msg.type, this.session, msg.nonce)));
+        this.confirmed = true;
+      }
+      return this.close(msg.type);
+    }
     requireValid(msg.type === "reply" && this.pending && msg.nonce === this.pending);
     const fields = [];
     if (this.audio) {
@@ -236,6 +287,7 @@ class Attempt {
       message("reply", this.session, this.pending, ...fields));
     if (this.closed) return;
     requireValid(valid);
+    this.answered = this.pending;
     if (this.audio) this.permit = msg.permit;
     const now = Date.now();
     if (now < this.sent || now >= this.deadline) return this.close("timeout");

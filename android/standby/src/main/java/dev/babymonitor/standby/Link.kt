@@ -34,6 +34,10 @@ internal class Link(
     output: Output = Speaker()
 ) : WebSocketListener() {
     val audio = LiveAudio(input, output)
+    val watch = LossWatch()
+    private var answered = ""
+    var terminal = false
+        private set
     private var binding: MonitorBinding? = null
     private var description = ""
     private val main = Handler(Looper.getMainLooper())
@@ -67,6 +71,20 @@ internal class Link(
     var status = "Connecting…"
         private set
     val ready get() = session.isNotEmpty()
+
+    fun sampleAlarm(now: Long = SystemClock.elapsedRealtime()) {
+        if (!isMonitor) watch.observe(now, lastProof.takeIf { connected }, audio.health,
+            audio.listening, audio.lastSound, terminal)
+    }
+
+    fun armAlarm(): Boolean {
+        if (isMonitor || !connected || terminal || watch.testing || watch.armed ||
+            SystemClock.elapsedRealtime() - lastProof >= 5000) return false
+        watch.arm(lastProof, audio.available)
+        sampleAlarm()
+        update()
+        return true
+    }
 
     fun start() {
         check(!running)
@@ -169,15 +187,17 @@ internal class Link(
             val n = checkedNonce(msg.getString("nonce"))
             val credential = ticket
             ticket = ""
-            val binding = if (isMonitor && msg.has("channel")) {
+            val continuity = if (isMonitor && msg.has("channel")) {
                 proposedChannel = checkedNonce(msg.getString("channel"))
                 val order = reconnects.toString()
                 arrayOf("run" to runId, "sequence" to order,
                     "runProof" to id.sign("run", runId, order, proposedChannel))
+            } else if (!isMonitor && mayRetry && binding != null) {
+                arrayOf("resume" to "1")
             } else emptyArray()
             val media = if (!isMonitor || audio.input != null) arrayOf("audio" to AUDIO) else emptyArray()
             if (!send("auth", "role" to config.role, "key" to id.key, "ticket" to credential,
-                "signature" to id.sign("auth", config.role, n, credential), *binding, *media)) return
+                "signature" to id.sign("auth", config.role, n, credential), *continuity, *media)) return
             status = "Verifying device…"
             return
         }
@@ -225,6 +245,7 @@ internal class Link(
                 check(key.isNotEmpty() && key == store.trusted)
                 clearInvite()
                 trusted = key
+                answered = ""
                 audio.joined(audio.input != null && msg.optString("audio") == AUDIO)
                 connected = true
                 lastProof = 0L
@@ -244,6 +265,7 @@ internal class Link(
                 if (recent.size >= 256) recent.removeFirst()
                 recent.addLast(n)
                 if (!send("reply", "nonce" to n, *reply)) return
+                answered = n
                 proof()
                 lastProof = SystemClock.elapsedRealtime()
                 status = "Subscriber authenticated"
@@ -294,16 +316,28 @@ internal class Link(
                 pendingNonce = ""
                 lastProof = SystemClock.elapsedRealtime()
                 connected = true
+                answered = n
+                sampleAlarm()
                 status = "Monitor authenticated"
                 mayRetry = binding != null
                 delaySeconds = 1
                 if (audio.available && audio.changed) probe()
             }
-            "revoked" -> {
-                store.forget()
-                end("Access revoked by monitor.")
+            "revoked", "ended" -> {
+                check(ready)
+                val confirmed = msg.has("signature")
+                if (confirmed) {
+                    require(msg.getString("nonce") == answered)
+                    Identity.verify(config.owner, msg.getString("signature"), "close", type, session, answered)
+                }
+                if (!confirmed && watch.armed) return end("Stop was not confirmed by the monitor.")
+                if (type == "revoked") store.forget()
+                end(when {
+                    type == "revoked" -> "Access revoked by monitor."
+                    audio.available -> "Monitor stopped."
+                    else -> "Standby ended."
+                }, deliberate = confirmed)
             }
-            "ended" -> end(if (audio.available) "Monitor stopped." else "Standby ended.")
             else -> error("Invalid operation")
         }
     }
@@ -363,22 +397,32 @@ internal class Link(
         update()
     }
 
+    // A close binds the command to the channel and most recently answered
+    // subscriber probe. A missing proof must never suppress an armed alarm.
+    private fun closure(kind: String): Array<Pair<String, String>> = try {
+        arrayOf("nonce" to answered, "signature" to id.sign("close", kind, session, answered))
+    } catch (_: Exception) {
+        emptyArray() // Stop must still release the local microphone.
+    }
+
     fun revoke() {
         audio.reset()
         store.trusted = ""
         connected = false
-        send("revoke")
+        send("revoke", *closure("revoked"))
     }
 
     fun stop() {
-        if (isMonitor && ready) socket?.send(packet("stop"))
-        end(if (audio.input != null) "Monitor stopped." else if (isMonitor) "Standby stopped." else "Disconnected.")
+        if (isMonitor && ready) socket?.send(packet("stop", *closure("ended")))
+        end(if (audio.input != null) "Monitor stopped." else if (isMonitor) "Standby stopped."
+            else "Disconnected.", deliberate = true)
     }
 
     private fun detach(abort: Boolean = false) {
         val ws = socket
         socket = null
         pendingNonce = ""
+        answered = ""
         audio.reset()
         main.removeCallbacksAndMessages(null)
         clearInvite()
@@ -422,12 +466,22 @@ internal class Link(
         update()
     }
 
-    private fun end(message: String) {
+    private fun end(message: String, deliberate: Boolean = false) {
         if (!running) return
-        running = false
         mayRetry = false
         detach()
         audio.close()
+        if (!deliberate && !isMonitor && watch.armed) {
+            // A rejected or unverifiable connection cannot be retried safely.
+            // Keep the subscriber foreground alarm alive until local dismissal.
+            terminal = true
+            status = message
+            sampleAlarm()
+            update()
+            return
+        }
+        running = false
+        watch.reset()
         finished(message)
     }
 

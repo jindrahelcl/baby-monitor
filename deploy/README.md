@@ -1,4 +1,4 @@
-# Standby and audio on Raspberry Pi OS
+# Standby, audio and loss alerts on Raspberry Pi OS
 
 Use a dedicated DNS name, an existing nginx installation and a Certbot certificate. This prototype uses only HTTPS and secure WebSockets on TCP 443. Forward TCP 80 as well if your usual Certbot HTTP challenge needs it. Keep port 8765 on loopback. No TURN server, camera stream or media UDP ports are involved at this stage.
 
@@ -18,6 +18,10 @@ curl -fsS http://127.0.0.1:8765/healthz
 ```
 
 The installer builds and tests a virtual environment as your login user. It then uses sudo to install a dedicated service account, a runtime under /opt/baby-monitor and a systemd unit. State lives under /var/lib/baby-monitor. It does not configure nginx or change DNS. For updates, run `git pull --ff-only` and repeat `./deploy/install-service` outside an active session. A restart ends standby. Previous runtime directories are retained for rollback.
+
+## Update an existing v0.3 or v0.4 installation to v0.5
+
+Stop the session first. From the existing checkout run `git pull --ff-only && sudo make server web`. This replaces the relay code and web assets and restarts the service. Install v0.5 on each Android device and refresh the paired browser. Both the monitor and relay need the update for the subscriber to recognize a confirmed Stop. Keep the existing pairing. See the [one-install test](../README.md#quick-test-with-one-install).
 
 ## Install or update the browser subscriber
 
@@ -41,7 +45,7 @@ sudo install -m 644 web/* /var/www/baby-monitor/
 For an existing M1 service with matching Python requirements, update the relay manually with the commands below. The restart ends standby and keeps enrollment. Apply the updated nginx template as well. If the certificate and site symlink already exist, skip those two steps.
 
 ```sh
-sudo install -m 644 server/standby.py /opt/baby-monitor/venv/
+sudo install -m 644 server/identity.py server/standby.py /opt/baby-monitor/venv/
 sudo systemctl restart baby-monitor
 ```
 
@@ -104,8 +108,9 @@ Paste the entire line into **Use Pi invitation** and click **Request pairing**. 
 - One service worker handles one active monitor and one subscriber. SQLite stores device public keys and a digest of a pending setup ticket. No unattended registration is available.
 - The server sends a fresh challenge per WebSocket. Both clients prove possession of a P-256 signing key. The subscriber invitation expires after two minutes or a single claim. Verify the subscriber key fingerprint in person before approving it.
 - Both devices verify signed standby probes bound to a fresh session and a subscriber nonce. HTTPS protects the transport. The Pi sees session metadata, manages availability and can interrupt a session. A heartbeat confirms only that the app responded. It cannot verify media or alarm delivery.
-- In v0.4 the paired subscriber can request audio when the user has locally enabled the microphone. The relay forwards fixed-size encrypted packets to that subscriber while signed requests and replies are current. No media files, additional ports or database migration are needed. The Pi still knows when listening occurs and supplies the browser code.
+- Starting with v0.4 the paired subscriber can request audio when the user has locally enabled the microphone. The relay forwards fixed-size encrypted packets to that subscriber while signed requests and replies are current. No media files, additional ports or database migration are needed. The Pi still knows when listening occurs and supplies the browser code.
 - A v0.3.1 or later monitor can replace a stale connection from the same local Start. Each new connection gets a fresh challenge and channel. Only a later connection from that monitor with proof of the same running session may take over. When the phone is temporarily offline, the Pi tells only the previously approved, authenticated subscriber to retry. Stop and revocation end automatic recovery.
+- In v0.5 an armed subscriber checks a monitor confirmation bound to the current channel and last answered probe before accepting a quiet Stop or revocation. After a relay restart, the already approved subscriber can ask to keep retrying while waiting for the phone. No client can create or restart a monitor session this way.
 - The browser stores a non-exportable signing key and the monitor binding in IndexedDB after the first verified reply. Anyone with access to that browser profile can use the pairing. The Pi serves the browser code and must be trusted. The browser has no third-party network dependencies.
 - The QR decoder is [jsQR 1.4.0](https://github.com/cozmo/jsQR), bundled locally under the [Apache 2.0 license](../web/jsQR-LICENSE.txt). The minified script uses the npm package's `dist/jsQR.js` with Terser 5.44.1, `-c -m --format ascii_only` and an attribution header.
-- This is a prototype. Do not use it to supervise a child. Do not enable frame-level request logging, publish setup codes or include production data in bug reports. Audible alarms, video and unattended operation are future milestones.
+- This is a prototype. Do not use it to supervise a child. Do not enable frame-level request logging, publish setup codes or include production data in bug reports. Alarm delivery still needs physical testing. Video and unattended operation are future milestones.

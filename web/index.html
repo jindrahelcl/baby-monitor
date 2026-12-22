@@ -56,6 +56,22 @@
             </div>
             <button id="listen">Listen</button>
           </div>
+          <div id="loss">
+            <div class="alarm-row">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7 7 0 0 1 14 0v3l2 4H3l2-4zm5 10q2 2 4 0M12 1v2"/></svg>
+              <span id="alarm-state" role="status">Loss alarm off</span>
+              <select id="delay" aria-label="Alarm delay">
+                <option value="10">10 s</option>
+                <option value="15" selected>15 s</option>
+                <option value="30">30 s</option>
+                <option value="60">60 s</option>
+              </select>
+            </div>
+            <div class="alarm-actions">
+              <button id="silence" hidden>Silence alarm</button>
+              <button id="arm" class="outline">Test &amp; arm alarm</button>
+            </div>
+          </div>
           <dl>
             <div><dt>Last reply</dt><dd id="age"></dd></div>
             <div><dt>Round trip</dt><dd id="rtt"></dd></div>
@@ -79,7 +95,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>
         <b id="host"></b>
       </span>
-      <span>Audio test · No alarms or video</span>
+      <span>v0.5 · Keep this tab awake for alerts</span>
     </footer>
   </div>
 </body>

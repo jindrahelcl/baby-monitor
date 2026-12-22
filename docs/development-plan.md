@@ -71,7 +71,7 @@ Run each role's tests independently on a single phone. No Pi, second phone or AD
 
 ## Milestones
 
-**Current step.** Run the [v0.4 audio and network tests](../README.md#quick-test-with-one-install) on physical devices. Check the locked phone, both directions of the Wi-Fi and mobile data switch, and Android microphone muting. Next, implement and test the Android subscriber alarm, acknowledgement and recovery. Detection, video and simultaneous subscribers follow.
+**Current step.** Run the [v0.5 tests](../README.md#quick-test-with-one-install) on physical devices. Check audio while locked, both directions of the Wi-Fi and mobile data switch, a full outage, microphone muting and the difference between silencing and stopping. Verify the Android receiving phone separately across Bedtime activation. Detection, video and simultaneous subscribers follow.
 
 The order and timing values are proposals. Update status and record Android versions, sanitized observations and remaining issues as work proceeds. Keep device identifiers and raw diagnostics private.
 
@@ -79,7 +79,7 @@ The order and timing values are proposals. Update status and record Android vers
 | --- | --- | --- |
 | M0 | Short Android 17 checks passed · Longer runs pending | On the actual phones, lock the monitor, verify microphone progress, open and close the camera while locked, and test subscriber alarms across automatic Bedtime activation. |
 | M1 | [Phone and browser paired](../README.md) · Physical revocation test pending | Pair one Android or browser subscriber. Demonstrate local start/stop, authenticated standby and revocation. Reject an unknown device, expired QR code and previous session. |
-| M2 | Live audio and recovery in v0.4 · Physical tests and alarms pending | Listen on demand with screens locked. Switch Wi-Fi to mobile data, interrupt connectivity and silence the microphone independently. Verify warning, alarm, acknowledgement and recovery. |
+| M2 | Audio, recovery and optional loss alarm in v0.5 · Physical tests pending | Listen on demand with screens locked. Switch Wi-Fi to mobile data, interrupt connectivity and silence the microphone independently. Verify warning, alarm, acknowledgement and recovery. |
 | M3 | Planned | Adjust detection remotely. Verify notifications without audio, five-second pre-roll, repeated triggers and return to silence. |
 | M4 | Planned | Add video to Android and the browser. Run two subscribers with different modes. Stop one without disturbing the other. Verify no unwanted media in standby. |
 | M5 | Planned | Run overnight on the actual devices. Check lock, unplugging, incoming calls, automatic DND, Pi restart, relay fallback, network loss and phone reboot. Record missed alerts and recovery times. |
@@ -105,7 +105,15 @@ The order and timing values are proposals. Update status and record Android vers
 - The Pi forwards encrypted 40 ms blocks on the existing secure WebSocket. The prototype uses mono 16 kHz IMA ADPCM, 25 packets of 348 bytes per second, about 31 MB per hour per leg before transport and control overhead. No recording, pre-roll or direct peer connection is implemented. An outage can interrupt playback and late frames are discarded.
 - Browser playback starts with about 100 ms of buffering. If the queue grows past 130 ms the player can speed up by up to 4.5% to catch up. It drops a block if more than 440 ms is already queued. Both receivers skip packets that arrive more than 1.5 seconds late. Slow devices or congested links can cause audible gaps.
 - Device signatures bind the request, reply, channel, fresh probe, microphone state and ephemeral P-256 public keys. Each grant uses a fresh sender key. Both endpoints derive an AES-256-GCM key with ECDH and HKDF-SHA-256. The authenticated header contains a packet counter and elapsed time. The listener rejects duplicate, stale and invalid packets. This prototype has no independent security review. The browser depends on the integrity of the code served by the Pi.
-- Reconnection discards the previous media keys and queued audio. The subscriber can restore its listening choice after verifying the same local run. A new local start needs manual connection and listening. There is still no audible alarm on loss of sound or connectivity.
+- Reconnection discards the previous media keys and queued audio. The subscriber can restore its listening choice after verifying the same local run. A new local start needs manual connection and listening. The v0.5 relay allows the approved subscriber to retry after a service restart even if it reconnects first. No additional device state is saved.
+
+## M2 loss alarm prototype
+
+- Arm the alarm on the subscriber for a single session. Choose 10, 15, 30 or 60 seconds. A known disconnect warns immediately. Missing replies warn after five seconds. A muted, starting, failed or stalled microphone and gaps in requested audio have their own warning messages. The alarm counts one continuous interruption, even if the cause changes or a retry opens a new connection.
+- When armed, the subscriber repeats a pair of tones about every 3.5 seconds by default. Android can also vibrate. Silencing leaves the warning visible and normal retries running. Only recovery clears that acknowledgement. The monitor confirms local Stop or revocation with the current channel and last answered probe. A terminal refusal or an unconfirmed end keeps an armed alarm active pending local dismissal.
+- The Android subscriber checks alarm volume, interruption mode and notification access periodically. Its five-second delayed test uses the same output as an actual incident. Test the notification action, screen lock and Bedtime mode on hardware. Neither a successful audio request nor a reported setting proves audibility.
+- The browser plays the test during arming. It needs to stay awake with tab and system audio enabled. Alarm playback runs independently of live audio. A sleeping laptop is unsuitable for this test.
+- The alarm covers loss of monitoring. Sound detection, sound-triggered notifications, battery and charger alerts and an audible recovery option remain pending.
 
 ## Implementation references
 

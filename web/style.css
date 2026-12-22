@@ -120,3 +120,25 @@ dd { font-size: 1.45rem; margin: 4px 0 0; font-variant-numeric: tabular-nums }
   :is([data-panel=metrics], [data-panel=stale], [data-panel=retrying]) #scene { object-position: center 27% }
   #metrics dt { font-size: .85rem }
 }
+#loss { margin: 18px 0 20px; padding: 14px 0 18px; border-block: 1px solid #37515a }
+.alarm-row, .alarm-actions { display: flex; align-items: center; gap: 10px }
+.alarm-row svg { width: 20px; flex-shrink: 0 }
+#alarm-state { font-size: .96rem; text-wrap: pretty }
+#delay { margin-left: auto; font: inherit; font-size: .91rem; padding: 6px; background: var(--sky); color: var(--text); border: 1px solid #47656e; border-radius: 9px }
+#delay:disabled { opacity: 1; background: transparent; border-color: transparent; color: var(--subtle) }
+#delay:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px }
+.alarm-actions button { min-height: 42px; margin: 12px 0 0; padding-block: 9px; font-size: .95rem }
+#silence { background: var(--warm); color: var(--sky) }
+.alarm-warning .alarm-row, [data-panel=interrupted] :is(#status,h1) { color: var(--warm) }
+@media (min-width: 781px) {
+  body:has(#metrics:not([hidden])) .page { padding-block: 24px; gap: 18px }
+  #metrics:not([hidden]) ~ #cancel { margin-top: 15px; min-height: 44px }
+  body:has(#metrics:not([hidden])) .content { padding-block: 30px }
+  #metrics { margin-top: 15px }
+  #metrics dl { gap: 8px 18px }
+}
+@media (max-width: 780px) {
+  body:has(#metrics:not([hidden])) .picture { display: none }
+  body:has(#metrics:not([hidden])) .content { padding-block: 20px }
+  .alarm-actions button { font-size: .88rem; padding-inline: 8px }
+}

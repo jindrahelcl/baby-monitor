@@ -45,8 +45,8 @@ async def send(ws, kind, **data):
     await ws.send(json.dumps(dict(type=kind, **data)))
 
 
-async def read(ws, kind):
-    obj = json.loads(await asyncio.wait_for(ws.recv(), 3))
+async def read(ws, kind, timeout=3):
+    obj = json.loads(await asyncio.wait_for(ws.recv(), timeout))
     assert obj["type"] == kind, obj["type"]
     return obj
 
@@ -58,6 +58,9 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.path = Path(temp.name) / "devices.sqlite3"
         self.db = Registry(self.path)
         self.owner, self.sub = Phone(), Phone()
+        await self.start_server()
+
+    async def start_server(self):
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
         self.url = f"ws://127.0.0.1:{sock.getsockname()[1]}/v1/standby"
@@ -72,6 +75,9 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.sockets = []
 
     async def asyncTearDown(self):
+        await self.stop_server()
+
+    async def stop_server(self):
         await asyncio.gather(*(s.close() for s in self.sockets))
         self.server.should_exit = True
         await asyncio.wait_for(self.task, 5)
@@ -186,6 +192,30 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         stopped = await self.login(self.sub)
         await self.denied(stopped)
         self.assertEqual(stopped.close_code, 1008)
+
+    async def test_relay_restart_waits_only_for_a_paired_resume(self):
+        await self.pair()
+        await self.stop_server()
+        await self.start_server()  # Same database, no live in-memory session.
+
+        async def check(phone, expected, resume="1", ticket=""):
+            ws, challenge = await self.open()
+            await send(ws, "auth", **phone.auth("subscriber", challenge, ticket), resume=resume)
+            await self.denied(ws)
+            self.assertEqual(ws.close_code, expected)
+
+        await check(self.sub, 1013)
+        await check(Phone(), 1008)
+        await check(self.sub, 1008, resume="")
+        await check(self.sub, 1008, ticket=nonce())
+        mon = await self.login(self.owner, "monitor")
+        await read(mon, "ready")
+        sub = await self.login(self.sub)
+        await read(sub, "joined")
+        await read(mon, "joined")
+        await send(mon, "stop")
+        await read(sub, "ended")
+        await check(self.sub, 1008)
 
     async def test_expired_ticket_and_replay(self):
         ticket = self.db.issue()
@@ -398,3 +428,38 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await mon.send(bytes(349))
         await self.denied(mon)
         await self.denied(sub)
+
+    async def test_forward_confirmation_only_for_the_active_monitor_channel(self):
+        mon, sub = await self.pair()
+        n = nonce()
+        await send(sub, "probe", nonce=n, signature=self.sub.sign("probe", self.session, n))
+        await read(mon, "probe")
+        await send(mon, "reply", nonce=n, signature=self.owner.sign("reply", self.session, n))
+        await read(sub, "reply")
+        sig = self.owner.sign("close", "ended", self.session, n)
+        await send(mon, "stop", nonce=n, signature=sig)
+        self.assertEqual(await read(sub, "ended"), dict(type="ended", nonce=n, signature=sig))
+
+    async def test_invalid_confirmation_does_not_send_an_ended_message(self):
+        mon, sub = await self.pair()
+        n = nonce()
+        await send(mon, "stop", nonce=n, signature=self.owner.sign("close", "ended", nonce(), n))
+        await self.denied(sub)
+        await self.denied(mon)
+
+    async def test_cannot_reuse_stop_as_revocation(self):
+        mon, sub = await self.pair()
+        n = nonce()
+        sig = self.owner.sign("close", "ended", self.session, n)
+        await send(mon, "revoke", nonce=n, signature=sig)
+        await self.denied(sub)
+        await self.denied(mon)
+        self.assertEqual(self.db.authenticate_owner(self.owner.key, ""), self.sub.key)
+
+    async def test_confirmed_revocation_is_forwarded(self):
+        mon, sub = await self.pair()
+        sig = self.owner.sign("close", "revoked", self.session, "")
+        await send(mon, "revoke", nonce="", signature=sig)
+        self.assertEqual(await read(sub, "revoked"), dict(type="revoked", nonce="", signature=sig))
+        await self.denied(sub)
+        await read(mon, "revoked")

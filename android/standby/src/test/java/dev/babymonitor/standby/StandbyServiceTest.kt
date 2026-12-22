@@ -1,8 +1,10 @@
 package dev.babymonitor.standby
 
 import android.app.Service
+import android.app.NotificationManager
 import android.content.ComponentName
 import android.content.Intent
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.os.Looper
 import android.os.PowerManager
@@ -22,6 +24,7 @@ import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows.shadowOf
 import org.robolectric.annotation.Config as TestSdk
+import org.robolectric.shadows.ShadowAudioTrack
 import org.robolectric.shadows.ShadowNetwork
 import org.robolectric.shadows.ShadowPowerManager
 import java.io.IOException
@@ -281,5 +284,158 @@ class StandbyServiceTest {
         controller.destroy()
         assertTrue(next.closed)
         assertFalse(ShadowPowerManager.getLatestWakeLock().isHeld)
+    }
+
+    private class Alarm : AlarmOutput {
+        var pulses = 0
+        var playing = false
+        override fun check(options: AlarmOptions) = "Alarm volume 4/7"
+        override fun play(options: AlarmOptions): String {
+            pulses++
+            playing = true
+            return ""
+        }
+        override fun stop() { playing = false }
+    }
+
+    private val monitorRun = nonce()
+    private fun Socket.subscribe(): Pair<String, String> {
+        receive("challenge", "nonce" to nonce())
+        val channel = nonce()
+        assertEquals(if (sockets.size == 1) "" else "1", sent.single().optString("resume"))
+        val seq = sockets.size.toString()
+        receive("joined", "key" to owner.key, "session" to channel, "run" to monitorRun,
+            "sequence" to seq, "signature" to owner.sign("run", monitorRun, seq, channel))
+        val n = sent.last().getString("nonce")
+        receive("reply", "nonce" to n, "signature" to owner.sign("reply", channel, n))
+        return Pair(channel, n)
+    }
+
+    private fun subscriberService(service: StandbyService, alarm: Alarm): Link {
+        val sub = Config(SUB, config.host, owner.key)
+        service.start(sub, "", subscriber, transport, alarmOutput = alarm)
+        val command = shadowOf(service.application).nextStartedService
+        service.onStartCommand(command, 0, 1)
+        sockets.single().subscribe()
+        return service.link!!
+    }
+
+    @Test fun subscriberAlarmRepeatsWhileLockedAndRearmsAfterVerifiedRecovery() {
+        val controller = Robolectric.buildService(StandbyService::class.java).create()
+        val service = controller.get()
+        val alarm = Alarm()
+        val link = subscriberService(service, alarm)
+        val main = shadowOf(Looper.getMainLooper())
+        assertTrue(link.armAlarm())
+        shadowOf(service.getSystemService(PowerManager::class.java)!!).setIsInteractive(false)
+        sockets.last().drop()
+        main.idleFor(Duration.ofSeconds(14))
+        assertEquals(0, alarm.pulses)
+        main.idleFor(Duration.ofSeconds(1))
+        assertEquals(1, alarm.pulses)
+        val notifications = shadowOf(service.getSystemService(NotificationManager::class.java)!!)
+        val note = notifications.getNotification(1)
+        val action = note.actions.single { it.title == "Silence" }
+        val silence = shadowOf(action.actionIntent).savedIntent
+        main.idleFor(Duration.ofMillis(3500))
+        assertEquals(2, alarm.pulses)
+        service.onStartCommand(silence, 0, 2)
+        assertFalse(alarm.playing)
+        assertTrue(link.watch.acknowledged)
+        main.idleFor(Duration.ofSeconds(7))
+        assertEquals(2, alarm.pulses)
+        assertTrue(link.reconnects > 1)
+        sockets.last().subscribe()
+        assertTrue(link.watch.recovered)
+        assertFalse(link.watch.acknowledged)
+        sockets.last().drop()
+        main.idleFor(Duration.ofSeconds(15))
+        assertTrue(alarm.playing)
+        service.onStartCommand(silence, 0, 3)
+        assertTrue(alarm.playing) // A previous incident cannot silence a new one.
+        link.stop()
+        assertFalse(alarm.playing)
+        assertNull(service.link)
+        controller.destroy()
+    }
+
+    @Test fun anUnconfirmedStopCannotDisableTheAlarm() {
+        val controller = Robolectric.buildService(StandbyService::class.java).create()
+        val alarm = Alarm()
+        val link = subscriberService(controller.get(), alarm)
+        assertTrue(link.armAlarm())
+        sockets.single().receive("ended")
+        assertTrue(link.terminal)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(15))
+        assertEquals(1, alarm.pulses)
+        assertEquals(Failure.UNCONFIRMED, link.watch.failure)
+        assertEquals(1, sockets.size)
+        link.stop()
+        controller.destroy()
+    }
+
+    @Test fun alarmSoundUsesAndReleasesAlarmFocusWithoutChangingVolume() {
+        val controller = Robolectric.buildService(StandbyService::class.java).create()
+        val service = controller.get()
+        val manager = service.getSystemService(AudioManager::class.java)!!
+        val player = AlarmPulse(service)
+        val options = AlarmOptions(vibrate = false)
+        val system = shadowOf(manager)
+        system.setStreamVolume(0)
+        assertTrue(player.check(options).contains("volume is muted"))
+        system.setStreamVolume(4)
+        system.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_GRANTED)
+        val writes = mutableListOf<ByteArray>()
+        val capture = ShadowAudioTrack.OnAudioDataWrittenListener { _, data, format ->
+            assertEquals(16000, format.sampleRate)
+            writes.add(data)
+        }
+        ShadowAudioTrack.addAudioDataListener(capture)
+        try {
+            repeat(2) {
+                assertEquals("", player.play(options))
+                player.stop()
+            }
+        } finally {
+            ShadowAudioTrack.removeAudioDataListener(capture)
+        }
+        assertEquals(2, writes.size)
+        assertArrayEquals(writes[0], writes[1])
+        assertEquals(25600, writes.first().size)
+        assertTrue(writes.first().take(9600).any { it.toInt() != 0 })
+        assertTrue(writes.first().slice(9600 until 12800).all { it.toInt() == 0 })
+        assertTrue(writes.first().drop(12800).any { it.toInt() != 0 })
+        val focus = system.lastAbandonedAudioFocusRequest
+        assertEquals(android.media.AudioAttributes.USAGE_ALARM, focus.audioAttributes.usage)
+        assertEquals(4, manager.getStreamVolume(AudioManager.STREAM_ALARM))
+        system.setNextFocusRequestResponse(AudioManager.AUDIOFOCUS_REQUEST_FAILED)
+        assertEquals("Audio focus unavailable", player.play(options))
+        player.stop()
+        controller.destroy()
+    }
+
+    @Test fun delayedTestUsesTheSameOutputAndCannotRunOnTheMonitor() {
+        val controller = Robolectric.buildService(StandbyService::class.java).create()
+        val service = controller.get()
+        val alarm = Alarm()
+        val link = subscriberService(service, alarm)
+        val main = shadowOf(Looper.getMainLooper())
+        service.testAlarm()
+        main.idleFor(Duration.ofSeconds(4))
+        assertEquals(0, alarm.pulses)
+        main.idleFor(Duration.ofSeconds(1))
+        assertTrue(alarm.playing)
+        service.acknowledge()
+        assertFalse(alarm.playing)
+        assertFalse(link.watch.armed)
+        link.stop()
+        sockets.clear()
+        start(service).login()
+        service.testAlarm()
+        assertFalse(service.link!!.watch.testing)
+        assertFalse(service.link!!.armAlarm())
+        main.idleFor(Duration.ofSeconds(20))
+        assertEquals(1, alarm.pulses)
+        controller.destroy()
     }
 }

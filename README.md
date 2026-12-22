@@ -2,27 +2,41 @@
 
 A personal Android baby monitor with a browser subscriber and self-hosted Raspberry Pi backend. See the [development plan](docs/development-plan.md) for milestones and privacy requirements.
 
-## Audio test · v0.4
+## Audio and loss alarm test · v0.5
 
-Use one Android monitor and **one subscriber**, either a browser or another Android phone. This build adds live audio and automatic reconnection after a network change. It has **no alarms, sound detection or video**. Use it for testing only. Do not rely on it to supervise a child.
+Use one Android monitor and **one subscriber**, either a browser or another Android phone. The optional alarm warns the subscriber if the monitor stops replying, its microphone becomes unavailable or requested audio stops arriving. It does not detect crying or other sounds. There is no video yet. **This is a test build. Do not rely on it to supervise a child.**
 
-### Update an existing v0.3 or v0.3.1 installation
+### Update from v0.3, v0.3.1 or v0.4
 
-Stop the running session. In the Pi checkout, run `git pull --ff-only && sudo make server web`. Install v0.4 over the existing Android app and refresh the paired browser. The update keeps the existing pairing. No new invitation, database change or nginx change is needed.
+Stop any running session. In the Pi checkout, run the following command.
+
+```sh
+git pull --ff-only && sudo make server web
+```
+
+Install v0.5 over the existing Android app and refresh the paired browser. Check both say v0.5. You can skip intermediate versions. The update keeps the existing pairing and needs no new invitation, database migration or nginx change.
 
 ### Quick test with one install
 
-1. **Start locally.** On the bedroom phone tap **Start monitor**, allow the microphone and check that the meter moves when you speak. Lock the phone. Keep the subscriber in another room or use headphones to avoid feedback.
-2. **Check audio.** In the paired browser or Android app tap **Connect**. It should stay quiet. Tap **Listen**, make a sound near the locked phone and check that you hear it. **Stop listening** should cut playback. The monitor keeps its microphone open locally.
-3. **Switch networks.** Tap **Listen** again. With mobile data available, turn Wi-Fi off on the monitor, then back on after sound returns. Leave the subscriber alone. Check that sound resumes both times. The browser shows the longest gap between replies and the number of retries.
-4. **Stop locally.** Tap **Stop monitor** or use Stop in the phone notification. Audio should stop. A new monitor session needs a new **Connect** and **Listen**.
+1. **Start locally.** On the bedroom phone tap **Start monitor**, allow the microphone and check the meter moves when you speak. Lock the phone. Keep the receiver in another room to avoid feedback.
+2. **Connect and listen.** In the paired browser tap **Connect**, then **Test & arm alarm**. You should hear two short tones. Tap **Listen** and make a sound near the locked phone. Check that you hear it. Leave the tab visible and the computer awake.
+3. **Switch networks.** With mobile data available, turn Wi-Fi off on the monitor. Leave the browser alone. Check that sound resumes. A short gap should clear automatically. The browser shows the longest gap between replies and the number of retries.
+4. **Trigger a loss.** Turn off both mobile data and Wi-Fi on the monitor. Leave the app running. Expect a warning and a repeating alarm about 15 seconds after the last good update. Click **Silence alarm**. The warning should remain. Restore Wi-Fi and check audio returns, the warning clears and the alarm arms again.
+5. **Stop locally.** Tap **Stop monitor** on the connected phone. The subscriber should disconnect quietly. The next session requires a fresh **Connect** and a new choice of listening and alarm settings.
 
-To isolate a problem, try **Start standby** on the same build. This runs the connection test without opening the microphone. If **Listen** is missing, check that the phone used **Start monitor**, both Pi components were updated and the subscriber was refreshed.
+To isolate a problem, use **Start standby** on the same build. This tests the connection and loss alarm without opening the microphone. If **Listen** is missing, check that the phone used **Start monitor**, both Pi components were updated and the subscriber was refreshed.
 
-The phone and subscriber use the existing HTTPS site. Audio passes through the Pi in encrypted blocks only while requested. This version makes no recordings. The sound meter shows local input on the monitor and received audio on the subscriber. A microphone warning or **No fresh audio** can appear even when the network is working. There is no audible warning.
+### Alarm behaviour
+
+- The alarm starts off at each connection. Choose 10, 15, 30 or 60 seconds before arming. An armed subscriber continues checking through automatic retries and after **Stop listening**. The alarm never sounds on the bedroom phone.
+- A missed reply produces a warning after five seconds. A broken connection can warn earlier. Muted or stalled capture can trigger an alarm even with fresh replies. While listening, a gap in received audio also counts. A quiet room alone should never set it off. If Android has a microphone privacy switch, test disabling and restoring access while the phone stays online.
+- An acknowledged alarm remains silent for that interruption. If a failure clears on its own, the alarm stops automatically. Recovery needs a verified reply from the same run, a healthy microphone if enabled and fresh audio if listening. An unconfirmed end stays visible until you disconnect. Confirmed Stop, confirmed revocation and manual **Disconnect** turn the alarm off.
+- **Android receiver.** After connecting, check alarm volume, notification permission and Do Not Disturb exceptions. Choose sound, vibration or both in **Change settings**. Tap **Test alarm in 5 seconds** and lock the phone. Check that you actually hear or feel the test, then tap **Arm loss alarm**. Try a real interruption across Bedtime activation. The notification offers **Silence** during an alarm. The app cannot guarantee delivery or override system settings.
+- **Browser receiver.** A suspended page, sleeping device, muted tab or blocked audio can prevent alerts. Confirm you hear the test. Closing or refreshing the tab ends the alarm.
+
+The devices use the existing HTTPS site. Audio passes through the Pi in encrypted blocks only while requested. This version makes no recordings. The meter shows local input on the monitor and received audio on the subscriber.
 
 ### First enrollment and pairing
-
 
 Upgrading from Monitor Standby v0.2? The new app installs separately. Follow the [one-time switch instructions](deploy/README.md#switch-from-monitor-standby-v02) to keep a rollback option.
 
@@ -71,7 +85,7 @@ cd android
 
 On Windows use `gradlew.bat`. The APKs are in `android/standby/build/outputs/apk/debug/` and `android/diagnostics/build/outputs/apk/debug/`. Gradle and the simulated Android tests download dependencies on first use. Production signing credentials are unnecessary for this build.
 
-For the optional Android-to-Python integration test on Linux, run these commands from the repository root. The test starts an isolated HTTPS server on loopback with temporary keys. It exercises pairing, on-demand audio, microphone status, handoff and revocation without an external server.
+For the optional Android-to-Python integration test on Linux, run these commands from the repository root. The test starts an isolated HTTPS server on loopback with temporary keys. It exercises pairing, on-demand audio, microphone status, handoff, confirmed stop and revocation without an external server.
 
 ```sh
 python3 -m venv .venv
@@ -82,7 +96,9 @@ cd android
 ./gradlew :standby:testDebugUnitTest --rerun-tasks
 ```
 
-For the optional browser test on Linux, install nginx and use the Python environment above. The test starts a separate nginx on loopback with a temporary certificate. It drives Chromium through terminal pairing, simulated webcam scanning, stop, rejoin, delayed replies, revocation and Web Audio playback of a synthetic signal. Set `NGINX_BIN` or `BROWSER_BIN` to override the test executables.
+For a quick check of the browser alarm timer, run `node server/tests/alarm.mjs` with Node.js 24 from the repository root. It tests all delays and twelve hours of simulated interruptions without audio hardware.
+
+For the optional browser test on Linux, install nginx and use the Python environment above. The test starts a separate nginx on loopback with a temporary certificate. It drives Chromium through terminal pairing, simulated webcam scanning, stop, rejoin, delayed replies, a relay restart, revocation, alarm acknowledgement, recovery and Web Audio playback of a synthetic signal. Set `NGINX_BIN` or `BROWSER_BIN` to override the test executables.
 
 ```sh
 .venv/bin/python -m pip install playwright

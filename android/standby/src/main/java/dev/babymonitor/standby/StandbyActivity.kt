@@ -154,7 +154,7 @@ class StandbyActivity : Activity() {
             setCompoundDrawablesRelative(icon, null, null, null)
             compoundDrawablePadding = dp(12)
         }
-        text("Audio test   ·   No alarms or video", 14)
+        text("v0.5   ·   Audio and loss alarm test", 14)
         val message = note.ifEmpty { if (scan == null) service?.result.orEmpty() else "" }
         if (message.isNotEmpty()) text(message, 16, warm, 20)
         if (service?.starting == true) {
@@ -212,6 +212,9 @@ class StandbyActivity : Activity() {
                 action(if (audio.listening) "Stop listening" else "Listen") { live.toggleListening() }
             } else text("Standby only · Use Start monitor on the bedroom phone for audio.", 14)
         }
+        if (!monitor && (live.connected || live.watch.armed || live.watch.testing)) {
+            showAlarm(live)
+        }
         if (monitor && audio.input == null) text("Standby · Microphone off", 15)
         if (monitor && audio.input != null && live.connected && !audio.available)
             text("Standby connection only · Check the Pi and subscriber versions.", 14, warm)
@@ -244,13 +247,77 @@ class StandbyActivity : Activity() {
                     }
                 }
             }
-        } else if (!monitor) {
+        } else if (!monitor && !live.connected && !live.terminal && live.reconnects == 0) {
             text(if (live.ready) "This phone’s fingerprint" else "Match this code on the monitor.")
             code(live.localKey)
         }
         action(if (audio.input != null) "Stop monitor" else if (monitor) "Stop standby" else "Disconnect", false) { live.stop() }
         text("Verified while screen off · ${service?.screenOffProofs ?: 0}", 14)
         text("Reconnect attempts · ${live.reconnects}", 14)
+    }
+
+    private fun showAlarm(current: Link) {
+        val host = service ?: return
+        val watch = current.watch
+        val options = watch.options
+        val warning = watch.failure != null || watch.ringing
+        text(watch.summary(), if (warning) 21 else 18, if (warning) warm else mint, 18)
+        if (watch.ringing) action("Silence alarm") { host.acknowledge() }
+        if (host.alarmProblem.isNotEmpty()) text(host.alarmProblem, 15, warm)
+        if (host.settings.isNotEmpty()) text(host.settings, 14)
+        if (host.alarmHistory.isNotEmpty() && !watch.ringing) text(host.alarmHistory, 14)
+        when {
+            watch.testing -> if (!watch.ringing) action("Cancel alarm test", false) { host.disarm() }
+            watch.armed -> {
+                if (!current.terminal) action("Turn off loss alarm", false) { host.disarm() }
+                if (current.terminal) text("Disconnect, then check the monitor before connecting again.", 14, warm)
+            }
+            else -> {
+                val modes = when {
+                    options.sound && options.vibrate -> "Sound and vibration"
+                    options.sound -> "Sound"
+                    else -> "Vibration"
+                }
+                text("Check Bedtime and Do Not Disturb exceptions. Test while locked before arming.", 14)
+                action("Arm loss alarm · " + options.delay + " s") {
+                    note = ""
+                    if (!current.armAlarm()) {
+                        note = "Wait for a fresh monitor reply."
+                        render()
+                    }
+                }
+                action("Test alarm in 5 seconds", false) { host.testAlarm() }
+                action(modes + " · Change settings", false) { alarmSettings(current, host) }
+            }
+        }
+    }
+
+    private fun alarmSettings(current: Link, host: StandbyService) {
+        val options = current.watch.options
+        val delays = listOf(10, 15, 30, 60)
+        val mode = when {
+            options.sound && options.vibrate -> 0
+            options.sound -> 1
+            else -> 2
+        }
+        val choices = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        fun selector(labels: List<String>, index: Int) = Spinner(this).apply {
+            adapter = ArrayAdapter(this@StandbyActivity, android.R.layout.simple_spinner_dropdown_item, labels)
+            setSelection(index)
+            choices.addView(this, LinearLayout.LayoutParams(-1, dp(54)))
+        }
+        val delay = selector(delays.map { "Alarm after " + it + " seconds" }, delays.indexOf(options.delay))
+        val signal = selector(listOf("Sound and vibration", "Sound only", "Vibration only"), mode)
+        AlertDialog.Builder(this).setTitle("Loss alarm for this session")
+            .setView(choices)
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Apply") { _, _ ->
+                if (link === current) host.configure(AlarmOptions(delays[delay.selectedItemPosition],
+                    signal.selectedItemPosition != 2, signal.selectedItemPosition != 1))
+            }.show()
     }
 
     private fun code(key: String) {

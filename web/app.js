@@ -60,10 +60,23 @@ const failures = {
   lost: "Connection lost. Check the network and start the monitor.",
 };
 
+function alarmPanel(value) {
+  const state = value?.text || "Loss alarm off";
+  if (el("alarm-state").textContent !== state) el("alarm-state").textContent = state;
+  el("loss").classList.toggle("alarm-warning", !!value?.warning);
+  el("silence").hidden = !value?.ringing;
+  el("delay").disabled = !!value;
+  const title = value ? "Turn off alarm" : "Test & arm alarm";
+  if (el("arm").textContent !== title) el("arm").textContent = title;
+  el("loss").hidden = !value && document.body.dataset.panel !== "metrics";
+}
+
 function connect(device, ticket = "") {
   view("pending", "Connecting", "Connecting…", "Waiting for the monitor.", "Cancel");
   const current = ++generation;
   let longest = 0;
+  alarmPanel(null);
+  el("delay").value = "15";
   el("audio").hidden = true;
   el("gap").textContent = "—";
   el("retries").textContent = "0";
@@ -89,10 +102,22 @@ function connect(device, ticket = "") {
       }
       if (document.body.dataset.panel !== "metrics") {
         view("metrics", "Connected", "Monitor connected",
-          "Keep this tab visible during the test.", "Disconnect");
+          "Keep this tab visible and your device awake.", "Disconnect");
       }
+      el("loss").hidden = false;
       el("rtt").textContent = value + " ms";
       el("age").textContent = "Just now";
+    } else if (state === "alarm") {
+      alarmPanel(value);
+    } else if (state === "alarmError") {
+      notice("Couldn’t start the alarm. Check this tab’s sound settings.");
+    } else if (state === "unconfirmed") {
+      document.body.dataset.panel = "interrupted";
+      el("audio").hidden = true;
+      el("status").textContent = "Disconnected";
+      el("title").textContent = "Check the monitor";
+      el("detail").textContent = "The session ended without confirmation. Disconnect and check the phone.";
+      el("rtt").textContent = "—";
     } else if (state === "playbackError") {
       notice("Couldn’t open audio. Check this tab’s sound settings and try Listen again.");
     } else if (state === "audio") {
@@ -106,7 +131,7 @@ function connect(device, ticket = "") {
       if (warning !== document.body.classList.contains("sound-warning")) {
         document.body.classList.toggle("sound-warning", warning);
         el("title").textContent = warning ? "Check audio" : "Monitor connected";
-        el("detail").textContent = warning ? "The phone is still replying." : "Keep this tab visible during the test.";
+        el("detail").textContent = warning ? "The phone is still replying." : "Keep this tab visible and your device awake.";
       }
       if (el("mic").textContent !== label) el("mic").textContent = label;
       const button = enabled ? "Stop listening" : "Listen";
@@ -116,6 +141,7 @@ function connect(device, ticket = "") {
     } else if (state === "retrying") {
       el("audio").hidden = true;
       document.body.dataset.panel = "retrying";
+      el("loss").hidden = !link?.alarm.armed;
       el("status").textContent = "Reconnecting";
       el("title").textContent = "Connection interrupted";
       el("detail").textContent = "Retrying automatically. Waiting for a fresh reply from the phone.";
@@ -127,6 +153,7 @@ function connect(device, ticket = "") {
       if (value >= warningMs && document.body.dataset.panel === "metrics") {
         el("audio").hidden = true;
         document.body.dataset.panel = "stale";
+        el("loss").hidden = !link?.alarm.armed;
         el("status").textContent = "Delayed";
         el("title").textContent = "Reply overdue";
         el("detail").textContent = "No fresh reply for five seconds. Still checking…";
@@ -188,6 +215,13 @@ el("scan").onclick = () => {
     "Hold the phone up to your webcam. Fit the entire QR code inside the square. Frames stay in this tab.", "Cancel");
   stopCamera = scan(document.querySelector("video"), pair, home);
 };
+el("arm").onclick = async () => {
+  notice();
+  el("arm").disabled = true;
+  try { await link?.toggleAlarm(Number(el("delay").value)); }
+  finally { el("arm").disabled = false; }
+};
+el("silence").onclick = () => link?.acknowledge();
 el("listen").onclick = async () => {
   notice();
   el("listen").disabled = true;

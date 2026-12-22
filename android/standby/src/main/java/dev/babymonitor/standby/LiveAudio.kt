@@ -10,7 +10,8 @@ internal class LiveAudio(val input: Input?, private val output: Output) {
     private var requested = ""
     private var listener: AudioKeys? = null
     private var frames: AudioFrames? = null
-    private var lastSound: Long? = null
+    var lastSound: Long? = null
+        private set
     private var receivedLevel = -96
     private var askedAt = 0L
     private var remote = ""

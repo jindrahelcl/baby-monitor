@@ -129,8 +129,11 @@ class PairingTest {
             until { sub.connected }
             assertEquals(first.key, subStore.read()!!.owner)
             assertEquals(second.key, monitorStore.trusted)
+            assertFalse(owner.armAlarm())
+            assertTrue(sub.armAlarm())
             owner.stop()
             until { ended == "Standby ended." }
+            assertFalse(sub.watch.armed)
             // A second local Start uses the same pairing, this time with a synthetic mic.
             val mic = object : Input {
                 override var forwarding = false
@@ -151,6 +154,7 @@ class PairingTest {
             val returning = Link(subStore.read()!!, "", second, subStore, {}, { ended = it }, loopback, output = speaker)
             returning.start()
             until { returning.connected }
+            assertTrue(returning.armAlarm())
             assertTrue(returning.audio.available)
             assertEquals("ok", returning.audio.health)
             assertFalse(mic.forwarding)
@@ -178,6 +182,7 @@ class PairingTest {
             restarted.revoke()
             assertFalse(mic.forwarding)
             until { restarted.trusted.isEmpty() && subStore.read() == null }
+            assertFalse(returning.watch.armed)
             restarted.stop()
             assertTrue(mic.closed)
         } finally {

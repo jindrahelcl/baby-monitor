@@ -162,6 +162,16 @@ class Session:
         self.candidate = self.guest = None
         await close(guest)
 
+    def closure(self, msg, kind):
+        if "signature" not in msg:
+            return {}  # Earlier monitors cannot confirm a deliberate stop.
+        challenge = field(msg, "nonce")
+        signature = field(msg, "signature")
+        if challenge and len(decode(challenge)) != 32:
+            raise ValueError
+        verify(self.key, signature, "close", kind, self.id, challenge)
+        return dict(nonce=challenge, signature=signature)
+
     async def control(self, msg):
         kind = field(msg, "type")
         if kind == "invite" and not self.trusted and not self.guest:
@@ -182,12 +192,13 @@ class Session:
             self.candidate = self.guest = None
             await self.paired()
         elif kind == "revoke":
+            confirmation = self.closure(msg, "revoked")
             self.db.trust(None)
             old = self.peer
             self.peer = self.trusted = self.pending_probe = None
             self.reset_audio()
             await self.cancel_invite()
-            await send(old, "revoked")
+            await send(old, "revoked", **confirmation)
             await close(old)
             await send(self.owner, "revoked")
         elif kind == "reply":
@@ -269,6 +280,7 @@ def create_app(path=None):
     db = Registry(path)
     active = None
     interrupted_peer = None
+    before_restart = db.subscriber()
 
     # Remove a stale, empty FIFO after an unclean shutdown.
     endpoint = path.with_name("invitation")
@@ -282,7 +294,7 @@ def create_app(path=None):
 
     @app.websocket("/v1/standby")
     async def connect(ws: WebSocket):
-        nonlocal active, interrupted_peer
+        nonlocal active, interrupted_peer, before_restart
         if not allowed_origin(ws) or ws.url.query:
             await ws.close()
             return
@@ -316,7 +328,7 @@ def create_app(path=None):
                 trusted = db.authenticate_owner(key, ticket)
                 if previous:
                     previous.clear_ticket()
-                interrupted_peer = None
+                interrupted_peer = before_restart = None
                 active = session = Session(db, ws, key, trusted, channel, run)
                 await send(ws, "ready", session=session.id, key=trusted or "")
                 if previous:
@@ -324,9 +336,11 @@ def create_app(path=None):
             else:
                 session = active
                 if session is None:
-                    # Never invite a stranger or a revoked subscriber to retry.
-                    # No session can be created by this branch.
-                    if key == interrupted_peer and not ticket:
+                    # During startup a previously paired subscriber may arrive
+                    # first. The resume hint affects only the retry code. It
+                    # grants no session and expires on the first monitor login.
+                    restarting = auth.get("resume") == "1" and key == before_restart
+                    if not ticket and (key == interrupted_peer or restarting):
                         close_code = 1013
                     return
                 if session.peer and key == session.trusted and not ticket and ws.state.audio:
@@ -363,8 +377,9 @@ def create_app(path=None):
                     raise ValueError
                 if ws is session.owner:
                     if msg.get("type") == "stop":
+                        confirmation = session.closure(msg, "ended")
                         active = None
-                        await send(session.peer, "ended")
+                        await send(session.peer, "ended", **confirmation)
                         break
                     await session.control(msg)
                 elif ws is session.peer:

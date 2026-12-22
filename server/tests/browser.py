@@ -150,11 +150,13 @@ async def audio_check(page, start, owner, key):
     phone, session = await start("", run, audio=True)
     await page.click("#connect")
     permit = ""
+    answered = ""
 
-    async def reply(listening=False, state="ok", *, late=False):
-        nonlocal permit
-        probe = await read(phone, "probe")
+    async def reply(listening=False, state="ok", *, late=False, pending=None):
+        nonlocal permit, answered
+        probe = pending or await read(phone, "probe")
         n, listen = probe["nonce"], probe["listen"]
+        answered = n
         assert bool(listen) == listening and probe["permit"] == permit
         verify(key, probe["signature"], "probe", session, n, permit, listen)
         permit = nonce()
@@ -184,9 +186,17 @@ async def audio_check(page, start, owner, key):
     assert (await read(phone, "joined"))["audio"] == "ima1"
     await reply()
     await expect(page.locator("#listen")).to_have_text("Listen")
+    await page.select_option("#delay", "10")
+    await page.click("#arm")
+    await expect(page.locator("#alarm-state")).to_have_text("Alarm armed")
     await phone.send(bytes(348))
     assert await page.evaluate("window.played.length") == 0
+    # Hold a standby probe in flight across the click. It cannot grant
+    # audio. Answer it, then require a fresh request with listening enabled.
+    pending = await read(phone, "probe")
     await page.click("#listen")
+    await expect(page.locator("#listen")).to_have_text("Stop listening")
+    await reply(pending=pending)
     await reply(True, late=True)
     assert await page.evaluate("window.played.length") == 0
     await reply(True)
@@ -196,7 +206,14 @@ async def audio_check(page, start, owner, key):
     await expect(page.locator("#title")).to_have_text("Check audio")
     await reply(True, "muted")
     await expect(page.locator("#mic")).to_contain_text("silenced")
+    await expect(page.locator("#alarm-state")).to_contain_text("Microphone unavailable")
+    for _ in range(5):
+        await reply(True, "muted")
+    await expect(page.locator("#silence")).to_be_visible(timeout=3000)
+    await expect(page.locator("#status")).to_have_text("Connected")
     await reply(True)
+    await expect(page.locator("#silence")).to_be_hidden()
+    await expect(page.locator("#alarm-state")).to_contain_text("Recovered")
     await page.wait_for_function("window.played.length >= 8")
     await expect(page.locator("#title")).to_have_text("Monitor connected")
     previous = phone
@@ -213,12 +230,12 @@ async def audio_check(page, start, owner, key):
     await expect(page.locator("#listen")).to_have_text("Listen")
     await expect(page.locator("#mic")).to_have_text("Microphone active")
     assert await page.evaluate("window.played.length") == 12
-    await send(phone, "stop")
+    await send(phone, "stop", nonce=answered, signature=owner.sign("close", "ended", session, answered))
     await expect(page.locator("#notice")).to_contain_text("Monitor stopped")
     await phone.close()
 
 
-async def exercise(tmp, browser):
+async def exercise(tmp, browser, restart_relay):
     owner = Phone()
     ticket = Registry(tmp / "devices.sqlite3").issue()
     context = ssl.create_default_context(cafile=str(tmp / "fullchain.pem"))
@@ -290,9 +307,25 @@ async def exercise(tmp, browser):
     await send(phone, "reply", nonce=n, signature=owner.sign("reply", session, n))
     await expect(page.locator("#status")).to_have_text("Connected")
     await expect(page.locator("#retries")).to_have_text("0")
+    await page.evaluate("""() => {
+        window.tones = [];
+        const original = OscillatorNode.prototype.start;
+        OscillatorNode.prototype.start = function(...args) {
+            window.tones.push(this.frequency.value);
+            return original.apply(this, args);
+        };
+    }""")
+    await expect(page.locator("#alarm-state")).to_have_text("Loss alarm off")
+    assert await page.locator("#delay").input_value() == "15"
+    await page.select_option("#delay", "10")
+    await page.click("#arm")
+    await expect(page.locator("#alarm-state")).to_have_text("Alarm armed")
+    assert await page.evaluate("window.tones") == [740, 988]
     # Keep the phone's socket open while one check goes unanswered.
     missed = (await read(phone, "probe"))["nonce"]
     await expect(page.locator("#status")).to_have_text("Delayed", timeout=7000)
+    await expect(page.locator("#silence")).to_be_hidden()
+    await expect(page.locator("#silence")).to_be_visible(timeout=8000)
     await expect(page.locator("#status")).to_have_text("Reconnecting", timeout=10000)
     await read(phone, "left")
     # No click or new invitation. Neither a relay connection nor a late
@@ -300,8 +333,14 @@ async def exercise(tmp, browser):
     assert (await read(phone, "joined"))["key"] == key
     await send(phone, "reply", nonce=missed, signature=owner.sign("reply", session, missed))
     await expect(page.locator("#status")).to_have_text("Reconnecting")
+    await page.wait_for_function("window.tones.length >= 6", timeout=5000)
+    await page.click("#silence")
+    await expect(page.locator("#alarm-state")).to_contain_text("Silenced until recovery")
     await answer(page, phone, owner, session, key)
     await expect(page.locator("#retries")).to_have_text("1")
+    await expect(page.locator("#alarm-state")).to_contain_text("Recovered")
+    await page.click("#arm")
+    await expect(page.locator("#alarm-state")).to_have_text("Loss alarm off")
     assert float((await page.locator("#gap").inner_text()).split()[0]) >= 12
 
     # Wi-Fi disappears. The first automatic browser retry happens before
@@ -322,6 +361,23 @@ async def exercise(tmp, browser):
     await expect(page.locator("#status")).to_have_text("Reconnecting")
     await prove(page, phone, owner, session, key)
     await previous.close()
+
+    # Restart the actual relay with the paired browser still connected.
+    # Let the browser arrive first, then bring back the same monitor run.
+    await page.click("#arm")
+    await expect(page.locator("#alarm-state")).to_have_text("Alarm armed")
+    await restart_relay()
+    await expect(page.locator("#status")).to_have_text("Reconnecting")
+    retries = await page.locator("#retries").inner_text()
+    await expect(page.locator("#retries")).not_to_have_text(retries, timeout=8000)
+    await asyncio.sleep(.4)
+    await expect(page.locator("#status")).to_have_text("Reconnecting")
+    await phone.close()
+    phone, session = await start("", run, 3)
+    assert (await read(phone, "joined", timeout=12))["key"] == key
+    await answer(page, phone, owner, session, key)
+    await expect(page.locator("#alarm-state")).to_contain_text("Recovered")
+    await page.click("#arm")
 
     # If the monitor starts a new session during an interruption, automatic
     # recovery must stop. Joining the new session needs a user action.
@@ -366,6 +422,15 @@ async def exercise(tmp, browser):
     await expect(page.locator("#connect")).to_be_visible()
     await playback_clock(page)
     await audio_check(page, start, owner, key)
+    phone, session = await start("", nonce())
+    await page.click("#connect")
+    await prove(page, phone, owner, session, key)
+    await page.click("#arm")
+    await expect(page.locator("#alarm-state")).to_have_text("Alarm armed")
+    await send(phone, "stop")
+    await expect(page.locator("#alarm-state")).to_contain_text("Monitoring ended unexpectedly")
+    await page.click("#cancel")
+    await phone.close()
     page.once("dialog", lambda dialog: asyncio.create_task(dialog.accept()))
     await page.click("#forget")
     await expect(page.locator("#manual")).to_be_visible()
@@ -379,12 +444,32 @@ async def main():
         tmp = Path(folder)
         nginx_config(tmp)
         processes = []
-        try:
-            processes.append(subprocess.Popen(
+
+        def launch_relay():
+            return subprocess.Popen(
                 [sys.executable, "-m", "uvicorn", "standby:create_app", "--factory", "--host",
                  "127.0.0.1", "--port", "18765", "--ws", "websockets-sansio", "--no-access-log",
                  "--log-level", "error", "--ws-max-size", "2048", "--ws-per-message-deflate", "false"],
-                cwd=ROOT / "server", env={**os.environ, "STATE_DIRECTORY": folder}))
+                cwd=ROOT / "server", env={**os.environ, "STATE_DIRECTORY": folder})
+
+        async def restart_relay():
+            processes[0].terminate()
+            processes[0].wait(timeout=10)
+            processes[0] = launch_relay()
+            for _ in range(200):
+                assert processes[0].poll() is None
+                try:
+                    _, writer = await asyncio.open_connection("127.0.0.1", 18765)
+                except OSError:
+                    await asyncio.sleep(.05)
+                    continue
+                writer.close()
+                await writer.wait_closed()
+                return
+            raise TimeoutError("Relay did not restart")
+
+        try:
+            processes.append(launch_relay())
             processes.append(subprocess.Popen([os.environ.get("NGINX_BIN", "nginx"), "-p", folder,
                                                "-e", "stderr", "-c", str(tmp / "nginx.conf")]))
             async with async_playwright() as pw:
@@ -392,13 +477,13 @@ async def main():
                     executable_path=os.environ.get("BROWSER_BIN"),
                     args=["--no-proxy-server"])
                 assert all(p.poll() is None for p in processes)
-                await exercise(tmp, browser)
+                await exercise(tmp, browser, restart_relay)
                 await browser.close()
         finally:
             for process in processes:
                 process.terminate()
                 process.wait(timeout=10)
-    print("Browser standby and audio tests passed")
+    print("Browser standby, audio and alarm tests passed")
 
 
 if __name__ == "__main__":
