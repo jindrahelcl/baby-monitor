@@ -1,4 +1,4 @@
-.PHONY: install deploy pull server web nginx host invite enroll reset-pairing switch-monitor restore-monitor
+.PHONY: install update deploy pull server web nginx host invite enroll reset-pairing switch-monitor restore-monitor
 .NOTPARALLEL:
 
 state := /var/lib/baby-monitor
@@ -7,6 +7,12 @@ site := /etc/nginx/sites-available/baby-monitor
 
 install: host server web nginx
 deploy: install
+
+# Reuse the installed site on routine upgrades. A missing or ambiguous
+# server_name must fail the host check before the service is restarted.
+installed_host = $(shell awk '$$1 == "server_name" && NF == 2 { sub(/;$$/, "", $$2); print $$2 }' "$(site)")
+update: export HOST ?= $(installed_host)
+update: install
 
 pull:
 	git pull --ff-only
@@ -35,7 +41,7 @@ enroll: host
 
 # Reinstalling the monitor invalidates both pairings. Use the checked-out
 # helper even when the installed relay predates this command.
-reset-pairing: export HOST ?= $(shell awk '$$1 == "server_name" && NF == 2 { sub(/;$$/, "", $$2); print $$2 }' "$(site)")
+reset-pairing: export HOST ?= $(installed_host)
 reset-pairing: host
 	@set -e; systemctl stop baby-monitor; \
 	trap 'systemctl start baby-monitor || exit 1' EXIT; \
