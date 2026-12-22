@@ -46,12 +46,15 @@ class StandbyService : Service() {
     private var pending: Link? = null
     internal val starting get() = pending != null
 
-    internal fun start(config: Config, ticket: String, id: Identity, transport: WebSocket.Factory = standbyClient) {
+    internal fun start(config: Config, ticket: String, id: Identity, transport: WebSocket.Factory = standbyClient,
+                       microphone: Boolean = false) {
+        require(!microphone || config.role == MONITOR)
         if (link != null || starting) return
         result = ""
         screenOffProofs = 0
         pending = Link(config, ticket, id, store, ::publish, ::finish, transport,
-            proof = { if (!power.isInteractive) screenOffProofs++ })
+            proof = { if (!power.isInteractive) screenOffProofs++ },
+            input = if (microphone) LocalMic(this) else null)
         try {
             startForegroundService(Intent(this, StandbyService::class.java).setAction(START))
         } catch (e: RuntimeException) {
@@ -81,10 +84,17 @@ class StandbyService : Service() {
                     enableVibration(false)
                     setShowBadge(false)
                 })
-            notified = next.status
+            notified = detail(next)
             val note = notification(notified)
-            if (Build.VERSION.SDK_INT >= 34) {
-                startForeground(NOTICE, note, ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE)
+            if (Build.VERSION.SDK_INT >= 29) {
+                val kind = when {
+                    next.audio.input != null && Build.VERSION.SDK_INT >= 30 ->
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
+                    next.config.role == SUB -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
+                    Build.VERSION.SDK_INT >= 34 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+                    else -> 0
+                }
+                startForeground(NOTICE, note, kind)
             } else {
                 startForeground(NOTICE, note)
             }
@@ -92,10 +102,12 @@ class StandbyService : Service() {
                 setReferenceCounted(false)
             }
             renewWakeLock()
-            if (next.config.role == MONITOR) watchNetwork(next)
+            next.audio.input?.start(next::capture)
+            watchNetwork(next)
             next.start()
         } catch (_: RuntimeException) {
-            finish("Could not start standby. Open the app and try again.")
+            next.audio.close()
+            finish("Could not start. Open the app and check permissions.")
             return START_NOT_STICKY
         }
         observer?.invoke()
@@ -142,7 +154,11 @@ class StandbyService : Service() {
             Intent(this, StandbyService::class.java).setAction(STOP), PendingIntent.FLAG_IMMUTABLE)
         return NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.status)
-            .setContentTitle("Baby Monitor · Standby")
+            .setContentTitle(when {
+                link?.audio?.input != null -> "Baby Monitor · Microphone"
+                link?.config?.role == SUB -> "Baby Monitor · Subscriber"
+                else -> "Baby Monitor · Standby"
+            })
             .setContentText(status)
             .setVisibility(NotificationCompat.VISIBILITY_PRIVATE)
             .setContentIntent(open)
@@ -152,8 +168,11 @@ class StandbyService : Service() {
             .build()
     }
 
+    private fun detail(current: Link) =
+        listOf(current.audio.describe(), current.status).filter { it.isNotEmpty() }.joinToString(" · ")
+
     private fun publish() {
-        val status = link?.status ?: return
+        val status = detail(link ?: return)
         if (notified != status && notifications.areNotificationsEnabled()) {
             notifications.notify(NOTICE, notification(status))
             notified = status

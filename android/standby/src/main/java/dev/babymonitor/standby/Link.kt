@@ -4,6 +4,8 @@ import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
 import okhttp3.*
+import okio.ByteString
+import okio.ByteString.Companion.toByteString
 import org.json.JSONObject
 import java.util.concurrent.TimeUnit
 
@@ -27,8 +29,13 @@ internal class Link(
     private val update: () -> Unit,
     private val finished: (String) -> Unit,
     private val transport: WebSocket.Factory = standbyClient,
-    private val proof: () -> Unit = {}
+    private val proof: () -> Unit = {},
+    input: Input? = null,
+    output: Output = Speaker()
 ) : WebSocketListener() {
+    val audio = LiveAudio(input, output)
+    private var binding: MonitorBinding? = null
+    private var description = ""
     private val main = Handler(Looper.getMainLooper())
     private var socket: WebSocket? = null
     private var challenged = false
@@ -63,6 +70,7 @@ internal class Link(
 
     fun start() {
         check(!running)
+        require(isMonitor || audio.input == null)
         running = true
         open()
     }
@@ -88,6 +96,51 @@ internal class Link(
         return false
     }
 
+    private fun publishAudio() {
+        val current = audio.describe()
+        if (current != description) {
+            description = current
+            update()
+        }
+    }
+
+    fun capture(samples: ShortArray, at: Long) {
+        val ws = socket ?: return
+        if (!isMonitor || !connected || !audio.available || ws.queueSize() >= FRAME_BYTES * 5) return
+        try {
+            val frame = audio.capture(samples, at) ?: return
+            if (!ws.send(frame.toByteString())) lost("Connection lost.")
+        } catch (_: Exception) {
+            end("Audio transmission failed. Restart on this phone.")
+        }
+    }
+
+    override fun onMessage(webSocket: WebSocket, bytes: ByteString) {
+        main.post {
+            if (socket !== webSocket) return@post
+            try {
+                check(!isMonitor && audio.available && bytes.size == FRAME_BYTES)
+                if (connected && audio.listening) {
+                    audio.play(bytes.toByteArray())
+                    publishAudio()
+                }
+            } catch (_: Exception) {
+                end("Could not verify or play audio.")
+            }
+        }
+    }
+
+    fun toggleListening() {
+        if (isMonitor || !connected || !audio.available) return
+        try {
+            audio.toggle()
+            if (pendingNonce.isEmpty()) probe()
+            update()
+        } catch (_: Exception) {
+            end("Could not change listening mode.")
+        }
+    }
+
     override fun onMessage(webSocket: WebSocket, text: String) {
         main.post {
             if (socket !== webSocket) return@post
@@ -96,7 +149,12 @@ internal class Link(
                 val previous = status
                 val message = JSONObject(text)
                 process(message)
-                if (socket != null && (status != previous || message.getString("type") !in listOf("probe", "reply"))) update()
+                if (socket != null) {
+                    if (status != previous || message.getString("type") !in listOf("probe", "reply")) {
+                        description = audio.describe()
+                        update()
+                    } else publishAudio()
+                }
             } catch (_: Exception) {
                 end("Could not verify the connection. Stop and check pairing.")
             }
@@ -117,8 +175,9 @@ internal class Link(
                 arrayOf("run" to runId, "sequence" to order,
                     "runProof" to id.sign("run", runId, order, proposedChannel))
             } else emptyArray()
+            val media = if (!isMonitor || audio.input != null) arrayOf("audio" to AUDIO) else emptyArray()
             if (!send("auth", "role" to config.role, "key" to id.key, "ticket" to credential,
-                "signature" to id.sign("auth", config.role, n, credential), *binding)) return
+                "signature" to id.sign("auth", config.role, n, credential), *binding, *media)) return
             status = "Verifying device…"
             return
         }
@@ -166,6 +225,7 @@ internal class Link(
                 check(key.isNotEmpty() && key == store.trusted)
                 clearInvite()
                 trusted = key
+                audio.joined(audio.input != null && msg.optString("audio") == AUDIO)
                 connected = true
                 lastProof = 0L
                 status = "Verifying subscriber…"
@@ -176,19 +236,25 @@ internal class Link(
                 check(connected && trusted == store.trusted)
                 val n = checkedNonce(msg.getString("nonce"))
                 require(n !in recent)
-                Identity.verify(trusted, msg.getString("signature"), "probe", session, n)
+                val reply = if (audio.available) audio.respond(msg, trusted, id, session, n)
+                else {
+                    Identity.verify(trusted, msg.getString("signature"), "probe", session, n)
+                    arrayOf("signature" to id.sign("reply", session, n))
+                }
                 if (recent.size >= 256) recent.removeFirst()
                 recent.addLast(n)
-                if (!send("reply", "nonce" to n, "signature" to id.sign("reply", session, n))) return
+                if (!send("reply", "nonce" to n, *reply)) return
                 proof()
                 lastProof = SystemClock.elapsedRealtime()
                 status = "Subscriber authenticated"
             }
             "left" -> {
+                audio.reset()
                 connected = false
                 status = "Subscriber disconnected"
             }
             "revoked" -> {
+                audio.reset()
                 connected = false
                 trusted = ""
                 store.trusted = ""
@@ -209,26 +275,35 @@ internal class Link(
             "joined" -> {
                 check(!ready && msg.getString("key") == config.owner)
                 session = checkedNonce(msg.getString("session"))
+                val next = MonitorBinding.read(msg, config.owner, session)
+                binding?.let { if (next?.resumes(it) != true) return end("Monitor restarted. Connect again.") }
+                binding = next
+                audio.joined(msg.optString("audio") == AUDIO)
                 inviteExpiry = 0L
                 status = "Verifying monitor…"
                 probe()
             }
             "reply" -> {
                 val n = checkedNonce(msg.getString("nonce"))
-                require(n == pendingNonce && SystemClock.elapsedRealtime() - lastProbe < 10000)
-                Identity.verify(config.owner, msg.getString("signature"), "reply", session, n)
+                require(n == pendingNonce)
+                if (audio.available) audio.accept(msg, config.owner, session, n, lastProbe)
+                else Identity.verify(config.owner, msg.getString("signature"), "reply", session, n)
+                if (SystemClock.elapsedRealtime() - lastProbe >= LEASE_MS) return lost("Late monitor reply.")
                 proof()
                 if (!connected) store.save(config)
                 pendingNonce = ""
                 lastProof = SystemClock.elapsedRealtime()
                 connected = true
                 status = "Monitor authenticated"
+                mayRetry = binding != null
+                delaySeconds = 1
+                if (audio.available && audio.changed) probe()
             }
             "revoked" -> {
                 store.forget()
                 end("Access revoked by monitor.")
             }
-            "ended" -> end("Standby ended.")
+            "ended" -> end(if (audio.available) "Monitor stopped." else "Standby ended.")
             else -> error("Invalid operation")
         }
     }
@@ -236,13 +311,17 @@ internal class Link(
     private fun probe() {
         pendingNonce = nonce()
         lastProbe = SystemClock.elapsedRealtime()
-        send("probe", "nonce" to pendingNonce, "signature" to id.sign("probe", session, pendingNonce))
+        val parts = if (audio.available) audio.request(id, session, pendingNonce)
+            else arrayOf("signature" to id.sign("probe", session, pendingNonce))
+        send("probe", "nonce" to pendingNonce, *parts)
     }
 
     private fun tick() {
         if (socket == null) return
         val now = SystemClock.elapsedRealtime()
         try {
+            audio.expire(now)
+            publishAudio()
             if (inviteExpiry != 0L && now >= inviteExpiry) {
                 if (!isMonitor) return end("Invitation expired.")
                 cancelInvite()
@@ -250,7 +329,7 @@ internal class Link(
             if (!isMonitor && ready) {
                 if (pendingNonce.isEmpty() && now - lastProbe >= 2000) probe()
                 if (pendingNonce.isNotEmpty() && now - lastProbe >= 10000)
-                    return end("No fresh reply from the monitor.")
+                    return lost("No fresh reply from the monitor.")
             }
             if (connected && lastProof > 0 && now - lastProof > 5000 && status != "Standby link stale") {
                 status = "Standby link stale"
@@ -285,6 +364,7 @@ internal class Link(
     }
 
     fun revoke() {
+        audio.reset()
         store.trusted = ""
         connected = false
         send("revoke")
@@ -292,12 +372,14 @@ internal class Link(
 
     fun stop() {
         if (isMonitor && ready) socket?.send(packet("stop"))
-        end(if (isMonitor) "Standby stopped." else "Disconnected.")
+        end(if (audio.input != null) "Monitor stopped." else if (isMonitor) "Standby stopped." else "Disconnected.")
     }
 
     private fun detach(abort: Boolean = false) {
         val ws = socket
         socket = null
+        pendingNonce = ""
+        audio.reset()
         main.removeCallbacksAndMessages(null)
         clearInvite()
         ticket = ""
@@ -327,8 +409,8 @@ internal class Link(
         update()
     }
 
-    // Retry transport loss only during a locally started, already enrolled
-    // monitor run. Never replay a setup ticket, approval or old session.
+    // A monitor must be locally started. A subscriber must already have
+    // verified the signed run. Never retry enrollment or replay a ticket.
     private fun lost(message: String) {
         if (!running) return
         if (!mayRetry) return end(message)
@@ -345,6 +427,7 @@ internal class Link(
         running = false
         mayRetry = false
         detach()
+        audio.close()
         finished(message)
     }
 

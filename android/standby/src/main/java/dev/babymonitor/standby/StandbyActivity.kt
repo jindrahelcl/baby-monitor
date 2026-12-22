@@ -43,6 +43,16 @@ class StandbyActivity : Activity() {
     private var service: StandbyService? = null
     private val link get() = service?.link
     private var bound = false
+    private var meter: ProgressBar? = null
+    private val refreshMeter = object : Runnable {
+        override fun run() {
+            val view = meter ?: return
+            val audio = link?.audio ?: return
+            view.progress = (audio.level + 60).coerceIn(0, 60)
+            body.postDelayed(this, 100)
+        }
+    }
+    private var withMicrophone = false
     private var afterPermission: Config? = null
     private val binding = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -94,6 +104,7 @@ class StandbyActivity : Activity() {
 
     override fun onStop() {
         // The started foreground service keeps the link when the phone locks.
+        body.removeCallbacks(refreshMeter)
         service?.observer = null
         service = null
         if (bound) unbindService(binding)
@@ -133,6 +144,8 @@ class StandbyActivity : Activity() {
         val live = link
         val config = live?.config ?: scan?.config ?: store.read()
         val monitor = config?.role == MONITOR
+        body.removeCallbacks(refreshMeter)
+        meter = null
         body.removeAllViews()
         text("Baby Monitor", 25, Color.WHITE, 0).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -141,11 +154,11 @@ class StandbyActivity : Activity() {
             setCompoundDrawablesRelative(icon, null, null, null)
             compoundDrawablePadding = dp(12)
         }
-        text("Standby test   ·   No audio, video or alerts", 14)
+        text("Audio test   ·   No alarms or video", 14)
         val message = note.ifEmpty { if (scan == null) service?.result.orEmpty() else "" }
         if (message.isNotEmpty()) text(message, 16, warm, 20)
         if (service?.starting == true) {
-            text("Starting standby…")
+            text("Starting…")
             return
         }
         if (config == null) {
@@ -162,14 +175,14 @@ class StandbyActivity : Activity() {
             if (scan != null) {
                 text("Continue only if this is your own server and the code came from a trusted screen.")
             }
-            text(if (monitor) "Start a standby session here to let the approved phone connect."
-                else "The monitor must start standby before this phone can join.")
-            action(if (monitor) "Start standby" else if (scan == null) "Connect" else "Request pairing") {
-                if (Build.VERSION.SDK_INT >= 33 &&
-                    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-                    afterPermission = config
-                    requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 2)
-                } else connect(config)
+            if (monitor) {
+                text("Start monitor keeps the microphone on while locked. Only the paired subscriber can request audio. Turn on Do Not Disturb and check exceptions first.")
+                action("Start monitor") { begin(config, true) }
+                action("Start standby", false) { begin(config, false) }
+                text("Standby tests the connection with the microphone off.", 14)
+            } else {
+                text("Connect first, then tap Listen to hear the monitor.")
+                action(if (scan == null) "Connect" else "Request pairing") { begin(config, false) }
             }
             if (scan != null) action("Cancel", false) {
                 scan = null
@@ -182,6 +195,26 @@ class StandbyActivity : Activity() {
             background = tile(panel)
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
+        val audio = live.audio
+        val detail = audio.describe()
+        if (detail.isNotEmpty()) text(detail, 18,
+            if (audio.health in liveStates && !audio.missing) mint else warm)
+        if (audio.input != null || audio.available && audio.listening) {
+            meter = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+                contentDescription = "Sound level"
+                max = 60
+                body.addView(this, LinearLayout.LayoutParams(-1, dp(18)).also { it.topMargin = dp(6) })
+            }
+            refreshMeter.run()
+        }
+        if (!monitor && live.connected) {
+            if (audio.available) {
+                action(if (audio.listening) "Stop listening" else "Listen") { live.toggleListening() }
+            } else text("Standby only · Use Start monitor on the bedroom phone for audio.", 14)
+        }
+        if (monitor && audio.input == null) text("Standby · Microphone off", 15)
+        if (monitor && audio.input != null && live.connected && !audio.available)
+            text("Standby connection only · Check the Pi and subscriber versions.", 14, warm)
         if (monitor && live.ready) {
             when {
                 live.qr.isNotEmpty() -> {
@@ -215,9 +248,9 @@ class StandbyActivity : Activity() {
             text(if (live.ready) "This phone’s fingerprint" else "Match this code on the monitor.")
             code(live.localKey)
         }
-        action(if (monitor) "Stop standby" else "Disconnect", false) { live.stop() }
+        action(if (audio.input != null) "Stop monitor" else if (monitor) "Stop standby" else "Disconnect", false) { live.stop() }
         text("Verified while screen off · ${service?.screenOffProofs ?: 0}", 14)
-        if (monitor) text("Reconnect attempts · ${live.reconnects}", 14)
+        text("Reconnect attempts · ${live.reconnects}", 14)
     }
 
     private fun code(key: String) {
@@ -236,11 +269,23 @@ class StandbyActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(16) })
     }
 
-    private fun connect(config: Config) {
+    private fun begin(config: Config, microphone: Boolean) {
+        if (afterPermission != null) return
+        val required = mutableListOf<String>()
+        if (microphone) required += Manifest.permission.RECORD_AUDIO
+        if (Build.VERSION.SDK_INT >= 33) required += Manifest.permission.POST_NOTIFICATIONS
+        val missing = required.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+        if (missing.isEmpty()) return connect(config, microphone)
+        afterPermission = config
+        withMicrophone = microphone
+        requestPermissions(missing.toTypedArray(), 2)
+    }
+
+    private fun connect(config: Config, microphone: Boolean) {
         try {
             val host = service ?: error("Service unavailable")
             val id = identity ?: localIdentity().also { identity = it }
-            host.start(config, scan?.ticket.orEmpty(), id)
+            host.start(config, scan?.ticket.orEmpty(), id, microphone = microphone)
             scan = null
             note = ""
         } catch (_: Exception) {
@@ -254,10 +299,12 @@ class StandbyActivity : Activity() {
         if (requestCode != 2) return
         val config = afterPermission ?: return
         afterPermission = null
-        if (results.firstOrNull() == PackageManager.PERMISSION_GRANTED) {
-            connect(config)
+        if (results.isNotEmpty() && results.size == permissions.size &&
+            results.all { it == PackageManager.PERMISSION_GRANTED }) {
+            connect(config, withMicrophone)
         } else {
-            note = "Allow notifications to see standby status and stop it from the notification."
+            note = if (withMicrophone) "Allow microphone and notifications to start monitoring. Standby needs no microphone."
+                else "Allow notifications to see the connection status and stop it from the notification."
             render()
         }
     }

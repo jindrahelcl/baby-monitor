@@ -4,11 +4,16 @@ import hashlib
 import os
 from pathlib import Path
 import ssl
+import struct
 import subprocess
 import sys
 import tempfile
 
 import qrcode
+from cryptography.hazmat.primitives import hashes, serialization
+from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from cryptography.hazmat.primitives.kdf.hkdf import HKDF
 from playwright.async_api import async_playwright, expect
 from websockets.asyncio.client import connect
 from websockets.exceptions import InvalidStatus
@@ -106,6 +111,90 @@ async def answer(page, phone, owner, session, key):
     await expect(page.locator("#status")).to_have_text("Connected")
 
 
+async def audio_check(page, start, owner, key):
+    # The browser must feed the actual Web Audio path with decoded samples.
+    await page.evaluate("""() => {
+        window.played = [];
+        const original = AudioBufferSourceNode.prototype.start;
+        AudioBufferSourceNode.prototype.start = function(...args) {
+            const b = this.buffer;
+            const pcm = b.getChannelData(0);
+            window.played.push([b.sampleRate, b.length, pcm[0] * 32768, pcm[1] * 32768]);
+            return original.apply(this, args);
+        };
+    }""")
+    run = nonce()
+    phone, session = await start("", run, audio=True)
+    await page.click("#connect")
+    permit = ""
+
+    async def reply(listening=False, state="ok", *, late=False):
+        nonlocal permit
+        probe = await read(phone, "probe")
+        n, listen = probe["nonce"], probe["listen"]
+        assert bool(listen) == listening and probe["permit"] == permit
+        verify(key, probe["signature"], "probe", session, n, permit, listen)
+        permit = nonce()
+        sender = Phone() if listen and state == "ok" else None
+        source = sender.key if sender else ""
+        await send(phone, "reply", nonce=n, permit=permit, mic=state, source=source,
+                   signature=owner.sign("reply", session, n, listen, state, permit, source))
+        if not sender:
+            return
+        if late:
+            # Even authentic audio can be too late to play after a stall.
+            await asyncio.sleep(1.7)
+        peer = serialization.load_der_public_key(decode(listen))
+        secret = sender.private.exchange(ec.ECDH(), peer)
+        info = "|".join(("BM1", "ima1", session, listen, source)).encode()
+        aes = AESGCM(HKDF(hashes.SHA256(), 32, decode(n), info).derive(secret))
+        # Fixed test waveform, low nibble first. Step 337 with code 4 gives +379.
+        block = struct.pack("<hBB", -2048, 40, 0) + bytes.fromhex("3433b4bb") * 80
+        for seq in range(1, 5):
+            header = struct.pack(">II", seq, (seq - 1) * 40)
+            frame = header + aes.encrypt(bytes(8) + header[:4], block, header)
+            await phone.send(frame)
+            await phone.send(frame)  # Duplicates must never reach playback.
+            await asyncio.sleep(.04)
+        await expect(page.locator("#mic")).to_have_text("No fresh audio" if late else "Listening live")
+
+    assert (await read(phone, "joined"))["audio"] == "ima1"
+    await reply()
+    await expect(page.locator("#listen")).to_have_text("Listen")
+    await phone.send(bytes(348))
+    assert await page.evaluate("window.played.length") == 0
+    await page.click("#listen")
+    await reply(True, late=True)
+    assert await page.evaluate("window.played.length") == 0
+    await reply(True)
+    await page.wait_for_function("window.played.length >= 4")
+    assert await page.evaluate("window.played") == [[16000, 640, -2048, -1669]] * 4
+    await expect(page.locator("#mic")).to_have_text("No fresh audio", timeout=3500)
+    await expect(page.locator("#title")).to_have_text("Check audio")
+    await reply(True, "muted")
+    await expect(page.locator("#mic")).to_contain_text("silenced")
+    await reply(True)
+    await page.wait_for_function("window.played.length >= 8")
+    await expect(page.locator("#title")).to_have_text("Monitor connected")
+    previous = phone
+    phone, session = await start("", run, 1, audio=True)
+    permit = ""
+    await read(phone, "joined")
+    await reply()
+    await reply(True)
+    await page.wait_for_function("window.played.length >= 12")
+    await previous.close()
+    await page.click("#listen")
+    await reply()
+    await phone.send(bytes(348))
+    await expect(page.locator("#listen")).to_have_text("Listen")
+    await expect(page.locator("#mic")).to_have_text("Microphone active")
+    assert await page.evaluate("window.played.length") == 12
+    await send(phone, "stop")
+    await expect(page.locator("#notice")).to_contain_text("Monitor stopped")
+    await phone.close()
+
+
 async def exercise(tmp, browser):
     owner = Phone()
     ticket = Registry(tmp / "devices.sqlite3").issue()
@@ -115,11 +204,13 @@ async def exercise(tmp, browser):
         return await connect(URL, ssl=context, proxy=None,
                              additional_headers={"X-Standby-Origin": "https://other.invalid"}, **kwargs)
 
-    async def start(ticket, run=None, sequence=0):
+    async def start(ticket, run=None, sequence=0, audio=False):
         phone = await open_socket()
         challenge = await read(phone, "challenge")
         auth = (owner.monitor_auth(challenge, run, sequence, ticket) if run
                 else owner.auth("monitor", challenge["nonce"], ticket))
+        if audio:
+            auth["audio"] = "ima1"
         await send(phone, "auth", **auth)
         return phone, (await read(phone, "ready"))["session"]
 
@@ -154,7 +245,7 @@ async def exercise(tmp, browser):
         return binding.signer.extractable === false && !('ticket' in binding);
     }""")
     await send(phone, "stop")
-    await expect(page.locator("#notice")).to_contain_text("Standby ended")
+    await expect(page.locator("#notice")).to_contain_text("Monitor stopped")
     await phone.close()
     await page.reload()
     await page.click("#connect")
@@ -250,6 +341,7 @@ async def exercise(tmp, browser):
     await phone.close()
     await page.reload()
     await expect(page.locator("#connect")).to_be_visible()
+    await audio_check(page, start, owner, key)
     page.once("dialog", lambda dialog: asyncio.create_task(dialog.accept()))
     await page.click("#forget")
     await expect(page.locator("#manual")).to_be_visible()
@@ -282,7 +374,7 @@ async def main():
             for process in processes:
                 process.terminate()
                 process.wait(timeout=10)
-    print("Browser standby test passed")
+    print("Browser standby and audio tests passed")
 
 
 if __name__ == "__main__":

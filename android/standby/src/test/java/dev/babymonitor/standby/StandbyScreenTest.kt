@@ -1,6 +1,8 @@
 package dev.babymonitor.standby
 
+import android.Manifest
 import android.content.ComponentName
+import android.content.pm.PackageManager
 import android.content.Intent
 import android.view.View
 import android.view.ViewGroup
@@ -59,12 +61,35 @@ class StandbyScreenTest {
         }
     }
 
+    @Test fun onlyLocalStartMonitorRequestsTheMicrophoneAndDenialStaysStopped() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
+        Store(app).save(Config(MONITOR, "monitor.example.com", phone().key))
+        Robolectric.buildActivity(StandbyActivity::class.java).setup().use {
+            val activity = it.get()
+            val shadow = shadowOf(activity)
+            assertNull(shadow.lastRequestedPermission)
+            val buttons = activity.window.decorView.flatten().filterIsInstance<Button>()
+            buttons.single { button -> button.text == "Start monitor" }.performClick()
+            val request = shadow.lastRequestedPermission
+            assertTrue(Manifest.permission.RECORD_AUDIO in request.requestedPermissions)
+            activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions,
+                IntArray(request.requestedPermissions.size) { PackageManager.PERMISSION_DENIED })
+            assertFalse(controller.get().starting)
+            assertNull(controller.get().link)
+            // Some SDK shadows also enqueue the actionless observer bind.
+            // A capture request always has the explicit START action.
+            val intents = generateSequence { shadowOf(app).nextStartedService }
+            assertFalse(intents.any { requestIntent -> requestIntent.action == StandbyService.START })
+        }
+    }
+
     @Test fun enrolledMonitorStartsDisconnected() {
         val app = RuntimeEnvironment.getApplication()
         Store(app).save(Config(MONITOR, "monitor.example.com", phone().key))
         Robolectric.buildActivity(StandbyActivity::class.java).setup().use {
             val actions = it.get().window.decorView.flatten().filterIsInstance<Button>()
-            assertEquals("Start standby", actions.single().text.toString())
+            assertEquals(listOf("Start monitor", "Start standby"), actions.map { button -> button.text.toString() })
         }
     }
 }

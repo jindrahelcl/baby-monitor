@@ -2,11 +2,27 @@
 
 A personal Android baby monitor with a browser subscriber and self-hosted Raspberry Pi backend. See the [development plan](docs/development-plan.md) for milestones and privacy requirements.
 
-## Connected standby
+## Audio test · v0.4
 
-Test one Android monitor with **one subscriber**, either a browser or another Android phone. Baby Monitor v0.3.1 adds automatic browser recovery when the monitor switches networks. The camera only scans pairing codes. There is no microphone permission, streaming or alarm yet. This build cannot supervise a child.
+Use one Android monitor and **one subscriber**, either a browser or another Android phone. This build adds live audio and automatic reconnection after a network change. It has **no alarms, sound detection or video**. Use it for testing only. Do not rely on it to supervise a child.
 
-**Updating from v0.3.** Stop standby. In the Pi checkout, run `git pull --ff-only && sudo make server web`. Install the APK over the existing app and refresh the browser. Start standby and click **Connect** in the paired browser. Skip enrollment and pairing.
+### Update an existing v0.3 or v0.3.1 installation
+
+Stop the running session. In the Pi checkout, run `git pull --ff-only && sudo make server web`. Install v0.4 over the existing Android app and refresh the paired browser. The update keeps the existing pairing. No new invitation, database change or nginx change is needed.
+
+### Quick test with one install
+
+1. **Start locally.** On the bedroom phone tap **Start monitor**, allow the microphone and check that the meter moves when you speak. Lock the phone. Keep the subscriber in another room or use headphones to avoid feedback.
+2. **Check audio.** In the paired browser or Android app tap **Connect**. It should stay quiet. Tap **Listen**, make a sound near the locked phone and check that you hear it. **Stop listening** should cut playback. The monitor keeps its microphone open locally.
+3. **Switch networks.** Tap **Listen** again. With mobile data available, turn Wi-Fi off on the monitor, then back on after sound returns. Leave the subscriber alone. Check that sound resumes both times. The browser shows the longest gap between replies and the number of retries.
+4. **Stop locally.** Tap **Stop monitor** or use Stop in the phone notification. Audio should stop. A new monitor session needs a new **Connect** and **Listen**.
+
+To isolate a problem, try **Start standby** on the same build. This runs the connection test without opening the microphone. If **Listen** is missing, check that the phone used **Start monitor**, both Pi components were updated and the subscriber was refreshed.
+
+The phone and subscriber use the existing HTTPS site. Audio passes through the Pi in encrypted blocks only while requested. This version makes no recordings. The sound meter shows local input on the monitor and received audio on the subscriber. A microphone warning or **No fresh audio** can appear even when the network is working. There is no audible warning.
+
+### First enrollment and pairing
+
 
 Upgrading from Monitor Standby v0.2? The new app installs separately. Follow the [one-time switch instructions](deploy/README.md#switch-from-monitor-standby-v02) to keep a rollback option.
 
@@ -17,9 +33,7 @@ Upgrading from Monitor Standby v0.2? The new app installs separately. Follow the
 5. Lock the phone for five minutes. Leave the browser visible. Check that the last reply stays fresh. Unlock the phone and check **Verified while screen off** and **Reconnect attempts**. A successful uninterrupted run has a growing count of verified exchanges and zero retries.
 6. Tap **Stop standby**. The browser should disconnect. Tap **Start standby** on the phone and **Connect** in the same browser profile. Reconnecting needs no new invitation.
 
-**Test a network switch.** With mobile data enabled and the browser connected, turn off Wi-Fi on the monitor. Leave the browser alone. Check that fresh replies resume automatically, then repeat when switching back to Wi-Fi. Check **Longest gap** and **Browser retries** on the laptop, and **Reconnect attempts** on the phone. The Android subscriber still needs a manual reconnect.
-
-While active, the app holds a partial wake lock and shows a silent notification with a Stop action. A network change can interrupt replies. An approved browser can rejoin the same running session automatically. Stopping, a process kill or a reboot requires a new local start and a manual connection.
+While active, the app holds a partial wake lock and shows a silent notification with a Stop action. Stopping, a process kill or a reboot requires a new local start and a manual connection. See the [audio test](#quick-test-with-one-install) to try the microphone after pairing.
 
 To change subscribers, choose **Revoke subscriber** on the monitor before pairing another device. This keeps the monitor enrolled. Clearing browser data or choosing **Forget this browser** removes the local key only. Keep invitations, fingerprints and hostnames private.
 
@@ -57,7 +71,7 @@ cd android
 
 On Windows use `gradlew.bat`. The APKs are in `android/standby/build/outputs/apk/debug/` and `android/diagnostics/build/outputs/apk/debug/`. Gradle and the simulated Android tests download dependencies on first use. Production signing credentials are unnecessary for this build.
 
-For the optional Android-to-Python integration test on Linux, run these commands from the repository root. The test starts an isolated HTTPS server on loopback with temporary keys. It exercises the real signed standby protocol without an external server.
+For the optional Android-to-Python integration test on Linux, run these commands from the repository root. The test starts an isolated HTTPS server on loopback with temporary keys. It exercises pairing, on-demand audio, microphone status, handoff and revocation without an external server.
 
 ```sh
 python3 -m venv .venv
@@ -68,7 +82,7 @@ cd android
 ./gradlew :standby:testDebugUnitTest --rerun-tasks
 ```
 
-For the optional browser test on Linux, install nginx and use the Python environment above. The test starts a separate nginx on loopback with a temporary certificate. It drives Chromium through terminal pairing, simulated webcam scanning, stop, rejoin, delayed replies and revocation. Set `NGINX_BIN` or `BROWSER_BIN` to override the test executables.
+For the optional browser test on Linux, install nginx and use the Python environment above. The test starts a separate nginx on loopback with a temporary certificate. It drives Chromium through terminal pairing, simulated webcam scanning, stop, rejoin, delayed replies, revocation and Web Audio playback of a synthetic signal. Set `NGINX_BIN` or `BROWSER_BIN` to override the test executables.
 
 ```sh
 .venv/bin/python -m pip install playwright

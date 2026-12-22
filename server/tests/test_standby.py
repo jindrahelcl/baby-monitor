@@ -307,3 +307,94 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             await send(ws, "auth", **auth)
             await self.denied(ws)
         await self.ready()
+
+    async def paired_audio(self):
+        ticket = self.db.issue()
+        self.db.authenticate_owner(self.owner.key, ticket)
+        self.db.trust(self.sub.key)
+        mon, n = await self.open()
+        await send(mon, "auth", **self.owner.auth("monitor", n), audio="ima1")
+        self.session = (await read(mon, "ready"))["session"]
+        sub, n = await self.open()
+        await send(sub, "auth", **self.sub.auth("subscriber", n), audio="ima1")
+        self.assertEqual((await read(sub, "joined"))["audio"], "ima1")
+        self.assertEqual((await read(mon, "joined"))["audio"], "ima1")
+        self.permit = ""
+        return mon, sub
+
+    async def exchange(self, mon, sub, listen="", mic="ok"):
+        n = nonce()
+        await send(sub, "probe", nonce=n, permit=self.permit, listen=listen,
+                   signature=self.sub.sign("probe", self.session, n, self.permit, listen))
+        self.assertEqual((await read(mon, "probe"))["listen"], listen)
+        self.permit = nonce()
+        source = Phone().key if listen and mic == "ok" else ""
+        await send(mon, "reply", nonce=n, permit=self.permit, source=source, mic=mic,
+                   signature=self.owner.sign("reply", self.session, n, listen, mic, self.permit, source))
+        self.assertEqual((await read(sub, "reply"))["source"], source)
+
+    async def test_forward_only_during_authorized_lease(self):
+        mon, sub = await self.paired_audio()
+        frame = bytes(348)
+        # Each following exchange would read an unexpected binary message
+        # first if the relay leaked the previous frame.
+        await mon.send(frame)
+        await self.exchange(mon, sub)
+        await mon.send(frame)
+        key = Phone().key
+        await self.exchange(mon, sub, key)
+        for _ in range(50):
+            await mon.send(frame)
+            self.assertEqual(await asyncio.wait_for(sub.recv(), 1), frame)
+        await self.exchange(mon, sub, key, "muted")
+        await mon.send(frame)
+        with patch("standby.LEASE", .05):
+            await self.exchange(mon, sub, key)
+        await asyncio.sleep(.1)
+        await mon.send(frame)
+        await self.exchange(mon, sub, key)
+        await self.exchange(mon, sub)
+        await mon.send(frame)
+        await self.exchange(mon, sub, key)
+        await send(mon, "revoke")
+        await mon.send(frame)
+        await read(sub, "revoked")
+        await self.denied(sub)
+        await read(mon, "revoked")
+
+    async def test_listener_cannot_inject_audio(self):
+        mon, sub = await self.paired_audio()
+        await sub.send(bytes(348))
+        await self.denied(sub)
+        await read(mon, "left")
+
+    async def test_legacy_monitor_cannot_stream(self):
+        mon, sub = await self.pair()
+        await mon.send(bytes(348))
+        await self.denied(mon)
+        await self.denied(sub)
+
+    async def test_unsigned_listen_or_reused_permit_is_rejected(self):
+        mon, sub = await self.paired_audio()
+        await self.exchange(mon, sub)
+        n = nonce()
+        await send(sub, "probe", nonce=n, permit=self.permit, listen=Phone().key,
+                   signature=self.sub.sign("probe", self.session, n, self.permit, ""))
+        await self.denied(sub)
+        await read(mon, "left")
+        old = self.permit
+        sub, n = await self.open()
+        await send(sub, "auth", **self.sub.auth("subscriber", n), audio="ima1")
+        await read(sub, "joined")
+        await read(mon, "joined")
+        n, key = nonce(), Phone().key
+        await send(sub, "probe", nonce=n, permit=old, listen=key,
+                   signature=self.sub.sign("probe", self.session, n, old, key))
+        await self.denied(sub)
+        await read(mon, "left")
+
+    async def test_reject_oversized_audio(self):
+        mon, sub = await self.paired_audio()
+        await mon.send(bytes(349))
+        await self.denied(mon)
+        await self.denied(sub)

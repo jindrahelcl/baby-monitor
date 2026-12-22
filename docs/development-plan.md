@@ -55,7 +55,7 @@ Make the loss delay and sound/vibration preferences configurable. Offer alerts f
 - **Android** — one privately installed Kotlin APK with both roles. The current diagnostic and pairing prototypes have separate package names. Start the required foreground service while the app is visible. Test opening and releasing the camera on demand after locking the monitor.
 - **Laptop** — a browser subscriber served over HTTPS by nginx on a Raspberry Pi. Serve only the web build output. Keep the Git checkout and private configuration outside the web root.
 - **Public source** — support self-hosting with a configurable server address. Anyone can build a client. Only devices explicitly approved by the monitor may subscribe, change settings or receive status. Keep real deployment values out of the repository.
-- **Pi** — a [native FastAPI/WebSocket service](../deploy/README.md) behind nginx and managed by systemd. The current relay supports authenticated standby. Use WebRTC for device-to-device media, with authenticated coturn relay fallback. Test both direct and relayed connections. No media storage on the Pi.
+- **Pi** — a [native FastAPI/WebSocket service](../deploy/README.md) behind nginx and managed by systemd. The current relay supports authenticated standby and on-demand encrypted audio on the existing connection. Evaluate WebRTC for direct media with authenticated coturn relay fallback. Test both direct and relayed connections. No media storage on the Pi.
 - **Pairing** — no public accounts. Each installation has its own identity. The monitor displays a temporary QR code. An Android phone or laptop webcam scans it. A browser can also use a private Pi terminal invitation. Consider letting the monitor scan a laptop code in a future APK. Require local approval, single-use pairing and individual revocation, including immediate disconnection.
 - **Security review** — before exposing the service, specify how paired devices authenticate session setup, WebRTC fingerprints, controls and status. Reject replayed or unauthorized requests. Keep pairing secrets out of logs. Review the browser separately because the Pi supplies its executable code. Compromise of that host could affect the viewer even with encrypted transport.
 
@@ -71,7 +71,7 @@ Run each role's tests independently on a single phone. No Pi, second phone or AD
 
 ## Milestones
 
-**Current step.** Test automatic browser recovery when the locked monitor changes from Wi-Fi to mobile data and back. Leave the tab visible and check **Longest gap** and **Browser retries** alongside the phone’s **Reconnect attempts**. The next media step is on-demand audio with capture health and recovery. Detection, video and simultaneous subscribers follow.
+**Current step.** Run the [v0.4 audio and network tests](../README.md#quick-test-with-one-install) on physical devices. Check the locked phone, both directions of the Wi-Fi and mobile data switch, and Android microphone muting. Next, implement and test the Android subscriber alarm, acknowledgement and recovery. Detection, video and simultaneous subscribers follow.
 
 The order and timing values are proposals. Update status and record Android versions, sanitized observations and remaining issues as work proceeds. Keep device identifiers and raw diagnostics private.
 
@@ -79,7 +79,7 @@ The order and timing values are proposals. Update status and record Android vers
 | --- | --- | --- |
 | M0 | Short Android 17 checks passed · Longer runs pending | On the actual phones, lock the monitor, verify microphone progress, open and close the camera while locked, and test subscriber alarms across automatic Bedtime activation. |
 | M1 | [Phone and browser paired](../README.md) · Physical revocation test pending | Pair one Android or browser subscriber. Demonstrate local start/stop, authenticated standby and revocation. Reject an unknown device, expired QR code and previous session. |
-| M2 | Screen-off standby tested · Browser recovery retest and audio pending | Listen on demand with screens locked. Switch Wi-Fi to mobile data, interrupt connectivity and silence the microphone independently. Verify warning, alarm, acknowledgement and recovery. |
+| M2 | Live audio and recovery in v0.4 · Physical tests and alarms pending | Listen on demand with screens locked. Switch Wi-Fi to mobile data, interrupt connectivity and silence the microphone independently. Verify warning, alarm, acknowledgement and recovery. |
 | M3 | Planned | Adjust detection remotely. Verify notifications without audio, five-second pre-roll, repeated triggers and return to silence. |
 | M4 | Planned | Add video to Android and the browser. Run two subscribers with different modes. Stop one without disturbing the other. Verify no unwanted media in standby. |
 | M5 | Planned | Run overnight on the actual devices. Check lock, unplugging, incoming calls, automatic DND, Pi restart, relay fallback, network loss and phone reboot. Record missed alerts and recovery times. |
@@ -94,8 +94,17 @@ The order and timing values are proposals. Update status and record Android vers
 - After a verified connection, the browser retries timeouts and transport loss within the same session. A reply that took five seconds or longer triggers another check. Only a fresh verified reply clears the warning. A new monitor session requires a manual connection. Stop, revocation, rejection, failed verification and the **Disconnect** button all end retries.
 - The native installation uses an isolated Python environment, SQLite for public keys and an expiring bootstrap digest, and a single WebSocket worker bound to loopback. Only the HTTPS site needs to be public.
 - The monitor enrolls through a private local terminal. The phone generates a signing key in Android Keystore. The subscriber pins the monitor key from its invitation. The monitor pins the approved subscriber key after an in-person fingerprint comparison.
-- Standby tests use a fresh server challenge on each new connection and fresh signed probes every two seconds. The monitor verifies subscriber probes and the subscriber verifies replies. Only metadata and signed control messages travel through the Pi. The service remains trusted for availability, session metadata and control routing. This prototype does not implement WebRTC.
+- Standby tests use a fresh server challenge on each new connection and fresh signed probes every two seconds. The monitor verifies subscriber probes and the subscriber verifies replies. In standby only metadata and signed control messages travel through the Pi. The service remains trusted for availability, session metadata and control routing. This prototype does not implement WebRTC.
 - Local tests cover two simulated clients over TLS, expired invitations, replay, rejection, rejoining and revocation. The browser test runs through nginx on loopback and exercises both a private invitation and a simulated webcam. Exercise revocation on the physical devices before treating M1 as complete.
+
+## M2 audio prototype
+
+- **Start monitor** starts capture in a foreground service while the app is visible. The service keeps capture running locally through screen lock and transport changes. **Start standby** does not open the microphone. The control protocol has no command to open it.
+- Both subscribers start with playback off. After **Listen**, the monitor must verify a new signed request carrying its latest one-use challenge. It must arrive within five seconds. The monitor renews permission on each verified exchange, normally every two seconds. Stop listening cuts local playback immediately and clears the request on the next exchange. Missing renewals stop transmission even on an open socket.
+- The monitor reports recent microphone progress, system mute and client silencing where Android exposes them. The subscriber separately checks incoming audio freshness. Neither a stream of zero samples nor a moving meter proves the room is audible. Test with a real sound.
+- The Pi forwards encrypted 40 ms blocks on the existing secure WebSocket. The prototype uses mono 16 kHz IMA ADPCM, 25 packets of 348 bytes per second, about 31 MB per hour per leg before transport and control overhead. No recording, pre-roll or direct peer connection is implemented. An outage can interrupt playback and late frames are discarded.
+- Device signatures bind the request, reply, channel, fresh probe, microphone state and ephemeral P-256 public keys. Each grant uses a fresh sender key. Both endpoints derive an AES-256-GCM key with ECDH and HKDF-SHA-256. The authenticated header contains a packet counter and elapsed time. The listener rejects duplicate, stale and invalid packets. This prototype has no independent security review. The browser depends on the integrity of the code served by the Pi.
+- Reconnection discards the previous media keys and queued audio. The subscriber can restore its listening choice after verifying the same local run. A new local start needs manual connection and listening. There is still no audible alarm on loss of sound or connectivity.
 
 ## Implementation references
 

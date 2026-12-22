@@ -101,3 +101,22 @@ dd { font-size: 1.45rem; margin: 4px 0 0; font-variant-numeric: tabular-nums }
   footer { flex-direction: column; font-size: .81rem; gap: 4px; text-align: center }
   p { font-size: 1rem }
 }
+:is([data-panel=metrics], [data-panel=stale], [data-panel=retrying]) .content { padding-block: 36px }
+#metrics { margin-top: 20px }
+#metrics dl { gap: 12px 20px }
+#metrics dd { margin: 0; font-size: 1.25rem }
+#metrics:not([hidden]) ~ #cancel { margin-top: 20px }
+#audio { margin-bottom: 22px }
+.sound { display: flex; align-items: center; gap: 10px; min-height: 28px; color: var(--mint); margin-bottom: 14px }
+.sound svg { flex: 0 0 22px }
+.sound-warning .sound, .sound-warning[data-panel=metrics] h1, .sound-warning[data-panel=metrics] #status { color: var(--warm) }
+#level { margin-left: auto; width: min(40%, 9rem); height: 15px; border: 0; background: transparent }
+#level::-webkit-meter-bar { background: #0e2028; border: 0 }
+#level::-webkit-meter-optimum-value { background: var(--mint); border-radius: 6px }
+#level::-moz-meter-bar { background: var(--mint); border-radius: 6px }
+@media (max-width: 780px) {
+  :is([data-panel=metrics], [data-panel=stale], [data-panel=retrying]) .picture { height: clamp(68px, 13svh, 115px) }
+  :is([data-panel=metrics], [data-panel=stale], [data-panel=retrying]) .content { padding-block: 24px }
+  :is([data-panel=metrics], [data-panel=stale], [data-panel=retrying]) #scene { object-position: center 27% }
+  #metrics dt { font-size: .85rem }
+}

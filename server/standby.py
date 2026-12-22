@@ -1,4 +1,4 @@
-"""M1 standby only. Run a single worker. All authorization transitions precede I/O."""
+"""Standby and on-demand encrypted audio. Run a single worker. All authorization transitions precede I/O."""
 import asyncio
 from collections import deque
 from dataclasses import dataclass
@@ -15,6 +15,10 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 from identity import Registry, decode, encode, nonce, state_path, verify
 
 INVITATION_TTL = 120
+AUDIO = "ima1"
+FRAME_SIZE = 348
+LEASE = 5
+MIC_STATES = {"ok", "unchecked", "starting", "muted", "stalled", "error"}
 
 
 def field(msg, name):
@@ -33,10 +37,14 @@ def allowed_origin(ws):
     return len(expected) == 1 and expected[0].startswith("https://") and origins == expected
 
 
-async def receive(ws):
+async def receive(ws, *, media=False):
     packet = await ws.receive()
     if packet["type"] == "websocket.disconnect":
         raise WebSocketDisconnect
+    if media and packet.get("bytes") is not None:
+        if len(packet["bytes"]) != FRAME_SIZE:
+            raise ValueError
+        return packet["bytes"]
     text = packet.get("text")
     if not text or len(text) > 2048:
         raise ValueError
@@ -111,6 +119,19 @@ class Session:
         self.peer = None
         self.pending_probe = None
         self.recent = deque(maxlen=256)
+        self.reset_audio()
+
+    def reset_audio(self):
+        self.audio = False
+        self.permit = self.listen = ""
+        self.audio_until = 0
+
+    async def forward(self, frame):
+        # Drop packets in flight at Stop/leave, and limit how long a slow
+        # listener can block the monitor's control channel.
+        if self.peer and self.audio and time.monotonic() < self.audio_until:
+            with suppress(WebSocketDisconnect, OSError, RuntimeError, asyncio.TimeoutError):
+                await asyncio.wait_for(self.peer.send_bytes(frame), .25)
 
     def clear_ticket(self):
         self.ticket = None
@@ -164,6 +185,7 @@ class Session:
             self.db.trust(None)
             old = self.peer
             self.peer = self.trusted = self.pending_probe = None
+            self.reset_audio()
             await self.cancel_invite()
             await send(old, "revoked")
             await close(old)
@@ -172,9 +194,22 @@ class Session:
             challenge = field(msg, "nonce")
             if self.peer and challenge == self.pending_probe:
                 signature = field(msg, "signature")
-                verify(self.key, signature, "reply", self.id, challenge)
+                details = {}
+                if self.audio:
+                    state, permit, source = (field(msg, name) for name in ("mic", "permit", "source"))
+                    if state not in MIC_STATES or len(decode(permit)) != 32:
+                        raise ValueError
+                    if source and (not self.listen or state not in {"ok", "unchecked"}
+                                   or len(decode(source)) != 91):
+                        raise ValueError
+                    verify(self.key, signature, "reply", self.id, challenge, self.listen, state, permit, source)
+                    self.permit = permit
+                    self.audio_until = time.monotonic() + LEASE if source else 0
+                    details = dict(mic=state, permit=permit, source=source)
+                else:
+                    verify(self.key, signature, "reply", self.id, challenge)
                 self.pending_probe = None
-                await send(self.peer, "reply", nonce=challenge, signature=signature)
+                await send(self.peer, "reply", nonce=challenge, signature=signature, **details)
         else:
             raise ValueError
 
@@ -183,8 +218,12 @@ class Session:
         if self.run:
             binding = dict(run=self.run.identifier, sequence=str(self.run.sequence),
                            signature=self.run.signature)
-        await send(self.peer, "joined", session=self.id, key=self.key, **binding)
-        await send(self.owner, "joined", key=self.trusted)
+        self.reset_audio()
+        self.audio = self.owner.state.audio and self.peer.state.audio
+        capability = {"audio": AUDIO} if self.audio else {}
+        # The owner must see joined before a fast subscriber's first probe.
+        await send(self.owner, "joined", key=self.trusted, **capability)
+        await send(self.peer, "joined", session=self.id, key=self.key, **binding, **capability)
 
     async def join(self, ws, key, ticket):
         if self.peer or key == self.key:
@@ -208,10 +247,21 @@ class Session:
         challenge, signature = field(msg, "nonce"), field(msg, "signature")
         if challenge in self.recent or not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge):
             raise ValueError
-        verify(self.trusted, signature, "probe", self.id, challenge)
+        details = {}
+        if self.audio:
+            permit, listen = field(msg, "permit"), field(msg, "listen")
+            if self.pending_probe or permit != self.permit or (listen and (not permit or len(decode(listen)) != 91)):
+                raise ValueError
+            verify(self.trusted, signature, "probe", self.id, challenge, permit, listen)
+            self.listen = listen
+            if not listen:
+                self.audio_until = 0
+            details = dict(permit=permit, listen=listen)
+        else:
+            verify(self.trusted, signature, "probe", self.id, challenge)
         self.recent.append(challenge)
         self.pending_probe = challenge
-        await send(self.owner, "probe", nonce=challenge, signature=signature)
+        await send(self.owner, "probe", nonce=challenge, signature=signature, **details)
 
 
 def create_app(path=None):
@@ -251,6 +301,7 @@ def create_app(path=None):
             if ticket and not re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket):
                 raise ValueError
             verify(key, field(auth, "signature"), "auth", role, challenge, ticket)
+            ws.state.audio = auth.get("audio") == AUDIO
             if role == "monitor":
                 run = MonitorRun.check(auth, key, channel)
                 previous = active
@@ -278,9 +329,13 @@ def create_app(path=None):
                     if key == interrupted_peer and not ticket:
                         close_code = 1013
                     return
+                if session.peer and key == session.trusted and not ticket and ws.state.audio:
+                    # An interrupted subscriber may race its old socket.
+                    close_code = 1013
+                    return
                 await session.join(ws, key, ticket)
 
-            start, count = time.monotonic(), 0
+            start, count, frames = time.monotonic(), 0, 0
             while active is session:
                 if ws is session.guest:
                     # Wait for the owner's approval or the next message. Idle guests expire.
@@ -292,11 +347,17 @@ def create_app(path=None):
                             continue
                         raise
                 else:
-                    msg = await receive(ws)
+                    msg = await receive(ws, media=ws is session.owner and ws.state.audio)
                 if active is not session:
                     break
                 if time.monotonic() - start > 10:
-                    start, count = time.monotonic(), 0
+                    start, count, frames = time.monotonic(), 0, 0
+                if isinstance(msg, bytes):
+                    frames += 1
+                    if frames > 320:
+                        raise ValueError
+                    await session.forward(msg)
+                    continue
                 count += 1
                 if count > 40:
                     raise ValueError
@@ -323,6 +384,7 @@ def create_app(path=None):
                 await close(session.peer, 1001)
             elif session and ws is session.peer:
                 session.peer = session.pending_probe = None
+                session.reset_audio()
                 await send(session.owner, "left")
             elif session and ws is session.guest:
                 session.candidate = session.guest = None

@@ -17,6 +17,7 @@ function notice(message = "") {
 function view(panel, status, title, detail, cancel = "") {
   for (const section of document.querySelectorAll("section")) section.hidden = section.id !== panel;
   document.body.dataset.panel = panel;
+  document.body.classList.remove("sound-warning");
   el("status").textContent = status;
   el("title").textContent = title;
   el("detail").textContent = detail;
@@ -33,10 +34,10 @@ function home(message) {
   stopCamera = null;
   if (saved) {
     view("returning", "Disconnected", "Browser paired",
-      "Start standby on the monitor, then connect from this browser.");
+      "Tap Start monitor on the phone, then connect here. You choose when to listen.");
   } else {
     view("pair", "Not paired", "Pair this browser",
-      "On the phone, tap Start standby, then Pair a subscriber. Leave the QR code on screen.");
+      "On the phone, tap Start monitor, then Pair a subscriber. Leave the QR code on screen.");
   }
   notice(message);
 }
@@ -50,19 +51,20 @@ function terminal(message) {
 }
 
 const failures = {
-  ended: "Standby ended on the monitor.",
-  away: "The phone is offline. Try Connect once the phone is back in standby.",
+  ended: "Monitor stopped.",
+  away: "The phone is offline. Try Connect once the monitor is running.",
   changed: "The monitor started a different session. Select Connect to join it.",
   revoked: "The monitor revoked this browser’s access.",
   invalid: "Couldn’t verify the monitor. Check the pairing on your phone.",
-  timeout: "No fresh reply from the phone. Check standby and try connecting again.",
-  lost: "Connection lost. Check the network and start standby on the monitor.",
+  timeout: "No fresh reply from the phone. Check the monitor and try connecting again.",
+  lost: "Connection lost. Check the network and start the monitor.",
 };
 
 function connect(device, ticket = "") {
   view("pending", "Connecting", "Connecting…", "Waiting for the monitor.", "Cancel");
   const current = ++generation;
   let longest = 0;
+  el("audio").hidden = true;
   el("gap").textContent = "—";
   el("retries").textContent = "0";
   function recordGap(ms) {
@@ -87,11 +89,32 @@ function connect(device, ticket = "") {
       }
       if (document.body.dataset.panel !== "metrics") {
         view("metrics", "Connected", "Monitor connected",
-          "The phone is replying to signed checks every two seconds. Keep this browser tab visible during the test.", "Disconnect");
+          "Keep this tab visible during the test.", "Disconnect");
       }
       el("rtt").textContent = value + " ms";
       el("age").textContent = "Just now";
+    } else if (state === "playbackError") {
+      notice("Couldn’t open audio. Check this tab’s sound settings and try Listen again.");
+    } else if (state === "audio") {
+      if (document.body.dataset.panel !== "metrics") return;
+      el("audio").hidden = !value;
+      if (!value) {
+        el("detail").textContent = "Standby only. For audio, use Start monitor on the phone and check the Pi update.";
+        return;
+      }
+      const { enabled, warning, label, level } = value;
+      if (warning !== document.body.classList.contains("sound-warning")) {
+        document.body.classList.toggle("sound-warning", warning);
+        el("title").textContent = warning ? "Check audio" : "Monitor connected";
+        el("detail").textContent = warning ? "The phone is still replying." : "Keep this tab visible during the test.";
+      }
+      if (el("mic").textContent !== label) el("mic").textContent = label;
+      const button = enabled ? "Stop listening" : "Listen";
+      if (el("listen").textContent !== button) el("listen").textContent = button;
+      el("level").hidden = !enabled || warning;
+      el("level").value = Math.max(0, 60 + 20 * Math.log10(Math.max(.001, level)));
     } else if (state === "retrying") {
+      el("audio").hidden = true;
       document.body.dataset.panel = "retrying";
       el("status").textContent = "Reconnecting";
       el("title").textContent = "Connection interrupted";
@@ -102,6 +125,7 @@ function connect(device, ticket = "") {
       recordGap(value);
       el("age").textContent = value < 1000 ? "Just now" : Math.floor(value / 1000) + " s ago";
       if (value >= warningMs && document.body.dataset.panel === "metrics") {
+        el("audio").hidden = true;
         document.body.dataset.panel = "stale";
         el("status").textContent = "Delayed";
         el("title").textContent = "Reply overdue";
@@ -115,7 +139,7 @@ function connect(device, ticket = "") {
       }
       let message = failures[state];
       if (state === "declined") message = saved ?
-        "Connection declined. Check that standby is running, this browser is approved and no other tab is connected." :
+        "Connection declined. Check that the monitor is running, this browser is approved and no other tab is connected." :
         "Invitation closed or expired. Tap Pair a subscriber again on the monitor.";
       home(message);
     }
@@ -163,6 +187,12 @@ el("scan").onclick = () => {
   view("camera", "Scanning", "Scan the QR code",
     "Hold the phone up to your webcam. Fit the entire QR code inside the square. Frames stay in this tab.", "Cancel");
   stopCamera = scan(document.querySelector("video"), pair, home);
+};
+el("listen").onclick = async () => {
+  notice();
+  el("listen").disabled = true;
+  try { await link?.toggleListening(); }
+  finally { el("listen").disabled = false; }
 };
 el("connect").onclick = () => connect(saved);
 el("forget").onclick = async () => {

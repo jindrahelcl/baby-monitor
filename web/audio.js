@@ -1,0 +1,151 @@
+import { decode, encode, message, requireValid } from "./wire.js";
+
+const algorithm = { name: "ECDH", namedCurve: "P-256" };
+export const micStates = new Map([
+  ["ok", "Microphone active"],
+  ["unchecked", "Microphone active · mute status unknown"],
+  ["starting", "Starting microphone…"],
+  ["muted", "Android has silenced the microphone"],
+  ["stalled", "Microphone stopped delivering samples"],
+  ["error", "Microphone unavailable · restart on the phone"],
+]);
+
+const steps = [
+  7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,
+  97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,658,
+  724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,3327,
+  3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,13899,
+  15289,16818,18500,20350,22385,24623,27086,29794,32767,
+];
+const change = [-1,-1,-1,-1,2,4,6,8];
+
+// One self-contained 40 ms IMA block. There is no state across packets.
+function decodePcm(block, pcm) {
+  const view = new DataView(block);
+  let sample = view.getInt16(0, true), index = view.getUint8(2);
+  requireValid(block.byteLength === 324 && index <= 88 && view.getUint8(3) === 0);
+  pcm[0] = sample / 32768;
+  let peak = Math.abs(sample);
+  for (let i = 1; i < pcm.length; i++) {
+    const byte = view.getUint8(4 + ((i - 1) >> 1));
+    const code = i % 2 ? byte & 15 : byte >> 4;
+    const step = steps[index];
+    let delta = step >> 3;
+    if (code & 4) delta += step;
+    if (code & 2) delta += step >> 1;
+    if (code & 1) delta += step >> 2;
+    sample = Math.max(-32768, Math.min(32767, sample + (code & 8 ? -delta : delta)));
+    index = Math.max(0, Math.min(88, index + change[code & 7]));
+    peak = Math.max(peak, Math.abs(sample));
+    pcm[i] = sample / 32768;
+  }
+  return peak / 32768;
+}
+
+// The user gesture opens playback. Keep that choice across authenticated
+// handoffs, but discard all old packets, playback nodes and lease keys.
+export class Listener {
+  constructor() {
+    this.nodes = new Set();
+    this.key = "";
+    this.clear();
+  }
+
+  async start() {
+    const context = this.context = new AudioContext({ latencyHint: "interactive" });
+    await context.resume();
+    const pair = await crypto.subtle.generateKey(algorithm, false, ["deriveBits"]);
+    const key = encode(await crypto.subtle.exportKey("spki", pair.publicKey));
+    if (context !== this.context) return;
+    requireValid(context.state === "running");
+    this.pair = pair;
+    this.key = key;
+    this.since = Date.now();
+  }
+
+  clear() {
+    this.generation = Symbol();
+    this.lease = null;
+    this.last = this.next = this.level = 0;
+    for (const node of this.nodes) {
+      node.stop();
+      node.disconnect();
+    }
+    this.nodes.clear();
+  }
+
+  stop() {
+    this.clear();
+    this.pair = null;
+    this.key = "";
+    this.context?.close().catch(() => {});
+    this.context = null;
+  }
+
+  async accept(session, nonce, listen, source, sent) {
+    if (!source || listen !== this.key) return this.clear();
+    const generation = this.generation;
+    const peer = await crypto.subtle.importKey("spki", decode(source, 91), algorithm, false, []);
+    if (listen !== this.key) return;
+    const shared = await crypto.subtle.deriveBits({ name: "ECDH", public: peer }, this.pair.privateKey, 256);
+    const secret = await crypto.subtle.importKey("raw", shared, "HKDF", false, ["deriveKey"]);
+    new Uint8Array(shared).fill(0);
+    const key = await crypto.subtle.deriveKey({
+      name: "HKDF", hash: "SHA-256", salt: decode(nonce, 32),
+      info: message("ima1", session, listen, source),
+    }, secret, { name: "AES-GCM", length: 256 }, false, ["decrypt"]);
+    if (generation === this.generation && listen === this.key) this.lease = { key, sent, count: 0 };
+  }
+
+  async play(data) {
+    requireValid(data.byteLength === 348);
+    const lease = this.lease;
+    if (!lease) return;
+    const header = new DataView(data, 0, 8);
+    const count = header.getUint32(0), elapsed = header.getUint32(4);
+    const age = () => Date.now() - lease.sent - elapsed;
+    if (count <= lease.count || count > 256 || elapsed >= 5000 || age() < -100 || age() > 1500) return;
+    const iv = new Uint8Array(12);
+    iv.set(new Uint8Array(data, 0, 4), 8);
+    const raw = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: header },
+      lease.key, new Uint8Array(data, 8));
+    try {
+      if (this.lease !== lease || age() > 1500) return;
+      lease.count = count;
+      const ctx = this.context;
+      const now = ctx.currentTime;
+      if (ctx.state !== "running" || this.next - now > .32) return;
+      const buffer = ctx.createBuffer(1, 640, 16000);
+      const peak = decodePcm(raw, buffer.getChannelData(0));
+      this.level = Math.max(peak, this.level * .90);
+      const node = ctx.createBufferSource();
+      node.buffer = buffer;
+      node.connect(ctx.destination);
+      this.nodes.add(node);
+      node.onended = () => { this.nodes.delete(node); node.disconnect(); };
+      if (this.next < now + .005) this.next = now + .10;
+      node.start(this.next);
+      this.next += buffer.duration;
+      this.last = Date.now();
+    } finally { new Uint8Array(raw).fill(0); }
+  }
+
+  status(mic) {
+    const enabled = !!this.key;
+    const healthy = mic === "ok" || mic === "unchecked";
+    let label = micStates.get(mic), warning = !healthy, level = 0;
+    if (enabled && healthy) {
+      if (this.context.state !== "running") {
+        label = "Playback paused · stop and tap Listen again";
+        warning = true;
+      } else if (Date.now() - (this.last || this.since) > 1500) {
+        label = "No fresh audio";
+        warning = true;
+      } else if (this.last) {
+        label = "Listening live";
+        if (Date.now() - this.last < 300) level = this.level;
+      } else label = "Waiting for audio…";
+    }
+    return { enabled, warning, label, level };
+  }
+}

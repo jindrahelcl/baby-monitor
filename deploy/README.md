@@ -1,4 +1,4 @@
-# Standby on Raspberry Pi OS
+# Standby and audio on Raspberry Pi OS
 
 Use a dedicated DNS name, an existing nginx installation and a Certbot certificate. This prototype uses only HTTPS and secure WebSockets on TCP 443. Forward TCP 80 as well if your usual Certbot HTTP challenge needs it. Keep port 8765 on loopback. No TURN server, camera stream or media UDP ports are involved at this stage.
 
@@ -61,7 +61,7 @@ sudo nginx -t && sudo systemctl reload nginx
 curl -fsS "https://$HOST/healthz"
 ```
 
-Use a dedicated site name and check the response from mobile data as well as home Wi-Fi. The expected body is `{"ok":true}`. If the public name works only on mobile data, check router NAT loopback or use local DNS pointing that name at the Pi. The site root should show **Monitor Standby**. The template overwrites the upstream X-Standby-Origin header with the exact allowed browser origin. Keep this directive when adapting a site. If needed, disable this site by unlinking only its symlink in sites-enabled and testing nginx before reload.
+Use a dedicated site name and check the response from mobile data as well as home Wi-Fi. The expected body is `{"ok":true}`. If the public name works only on mobile data, check router NAT loopback or use local DNS pointing that name at the Pi. The site root should show **Baby Monitor**. The template overwrites the upstream X-Standby-Origin header with the exact allowed browser origin. Keep this directive when adapting a site. If needed, disable this site by unlinking only its symlink in sites-enabled and testing nginx before reload.
 
 ## Enroll one monitor
 
@@ -104,7 +104,8 @@ Paste the entire line into **Use Pi invitation** and click **Request pairing**. 
 - One service worker handles one active monitor and one subscriber. SQLite stores device public keys and a digest of a pending setup ticket. No unattended registration is available.
 - The server sends a fresh challenge per WebSocket. Both clients prove possession of a P-256 signing key. The subscriber invitation expires after two minutes or a single claim. Verify the subscriber key fingerprint in person before approving it.
 - Both devices verify signed standby probes bound to a fresh session and a subscriber nonce. HTTPS protects the transport. The Pi sees session metadata, manages availability and can interrupt a session. A heartbeat confirms only that the app responded. It cannot verify media or alarm delivery.
-- A v0.3.1 monitor can replace a stale connection from the same local Start. Each new connection gets a fresh challenge and channel. Only a later connection from that monitor with proof of the same running session may take over. When the phone is temporarily offline, the Pi tells only the previously approved, authenticated subscriber to retry. Stop and revocation end automatic recovery.
+- In v0.4 the paired subscriber can request audio when the user has locally enabled the microphone. The relay forwards fixed-size encrypted packets to that subscriber while signed requests and replies are current. No media files, additional ports or database migration are needed. The Pi still knows when listening occurs and supplies the browser code.
+- A v0.3.1 or later monitor can replace a stale connection from the same local Start. Each new connection gets a fresh challenge and channel. Only a later connection from that monitor with proof of the same running session may take over. When the phone is temporarily offline, the Pi tells only the previously approved, authenticated subscriber to retry. Stop and revocation end automatic recovery.
 - The browser stores a non-exportable signing key and the monitor binding in IndexedDB after the first verified reply. Anyone with access to that browser profile can use the pairing. The Pi serves the browser code and must be trusted. The browser has no third-party network dependencies.
 - The QR decoder is [jsQR 1.4.0](https://github.com/cozmo/jsQR), bundled locally under the [Apache 2.0 license](../web/jsQR-LICENSE.txt). The minified script uses the npm package's `dist/jsQR.js` with Terser 5.44.1, `-c -m --format ascii_only` and an attribution header.
-- This is a prototype. Do not use it to supervise a child. Do not enable frame-level request logging, publish setup codes or include production data in bug reports. Media, unattended operation and Android subscriber recovery are future milestones.
+- This is a prototype. Do not use it to supervise a child. Do not enable frame-level request logging, publish setup codes or include production data in bug reports. Audible alarms, video and unattended operation are future milestones.

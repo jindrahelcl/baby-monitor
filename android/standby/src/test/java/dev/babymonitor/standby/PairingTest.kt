@@ -1,7 +1,9 @@
 package dev.babymonitor.standby
 
 import android.os.Looper
+import android.os.SystemClock
 import okhttp3.*
+import org.json.JSONObject
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
@@ -31,6 +33,52 @@ class PairingTest {
             Thread.sleep(25)
         }
         fail("No expected state change")
+    }
+
+    @Test fun onlyFreshSignedRequestsCanEnableAudio() {
+        val subscriber = phone()
+        val monitor = phone()
+        val session = nonce()
+        val mic = object : Input {
+            override var forwarding = false
+            override fun health() = "ok"
+            override fun start(frame: (ShortArray, Long) -> Unit) = error("No real microphone")
+            override fun close() {}
+        }
+        val channel = LiveAudio(mic, Speaker())
+        channel.joined(true)
+        val listen = AudioKeys().public
+        fun request(token: String, key: String = listen): String {
+            val n = nonce()
+            val msg = JSONObject(packet("probe", "nonce" to n, "permit" to token, "listen" to key,
+                "signature" to subscriber.sign("probe", session, n, token, key)))
+            return channel.respond(msg, subscriber.key, monitor, session, n).toMap().getValue("permit")
+        }
+        val permit = request("")
+        assertFalse(mic.forwarding)
+        request(permit)
+        assertTrue(mic.forwarding)
+        assertNotNull(channel.capture(tone(), SystemClock.elapsedRealtime()))
+        val stale = request(permit)
+        assertFalse(mic.forwarding)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(LEASE_MS + 1))
+        val fresh = request(stale)
+        assertFalse(mic.forwarding)
+        request(fresh)
+        assertTrue(mic.forwarding)
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(LEASE_MS + 1))
+        assertNull(channel.capture(tone(), SystemClock.elapsedRealtime()))
+        assertFalse(mic.forwarding)
+        channel.reset()
+    }
+
+    @Test fun subscriberResumesOnlyAnAuthenticatedContinuation() {
+        val old = MonitorBinding(nonce(), 2, nonce())
+        assertTrue(old.resumes(old))
+        assertTrue(old.copy(order = 3, session = nonce()).resumes(old))
+        assertFalse(old.copy(run = nonce(), order = 3, session = nonce()).resumes(old))
+        assertFalse(old.copy(order = 1, session = nonce()).resumes(old))
+        assertFalse(old.copy(session = nonce()).resumes(old))
     }
 
     @Test fun standalonePairing() {
@@ -83,23 +131,55 @@ class PairingTest {
             assertEquals(second.key, monitorStore.trusted)
             owner.stop()
             until { ended == "Standby ended." }
-            val restarted = Link(monitorStore.read()!!, "", first, monitorStore, {}, {}, loopback)
+            // A second local Start uses the same pairing, this time with a synthetic mic.
+            val mic = object : Input {
+                override var forwarding = false
+                var state = "ok"
+                var closed = false
+                override fun health() = state
+                override fun start(frame: (ShortArray, Long) -> Unit) = error("No real microphone")
+                override fun close() { closed = true }
+            }
+            val heard = mutableListOf<ShortArray>()
+            val speaker = object : Output {
+                override fun play(samples: ShortArray) = heard.add(samples.clone())
+                override fun close() {}
+            }
+            val restarted = Link(monitorStore.read()!!, "", first, monitorStore, {}, {}, loopback, input = mic)
             restarted.start()
             until { restarted.ready }
-            val returning = Link(subStore.read()!!, "", second, subStore, {}, { ended = it }, loopback)
+            val returning = Link(subStore.read()!!, "", second, subStore, {}, { ended = it }, loopback, output = speaker)
             returning.start()
             until { returning.connected }
-            // Replace the real loopback socket while the monitor service is
-            // active. The Android subscriber can rejoin without pairing.
+            assertTrue(returning.audio.available)
+            assertEquals("ok", returning.audio.health)
+            assertFalse(mic.forwarding)
+            restarted.capture(tone(), SystemClock.elapsedRealtime())
+            returning.toggleListening()
+            until { mic.forwarding }
+            restarted.capture(tone(), SystemClock.elapsedRealtime())
+            until { heard.isNotEmpty() }
+            assertArrayEquals(Ima.decode(Ima.encode(tone())), heard.single())
+            returning.toggleListening()
+            until { !mic.forwarding }
+            mic.state = "muted"
+            returning.toggleListening()
+            until { returning.audio.health == "muted" }
+            assertFalse(mic.forwarding)
+            mic.state = "ok"
+            until { mic.forwarding }
+            // Replace the real loopback socket. Restore Listen only for this run.
             restarted.networkChanged()
-            until { restarted.ready && !returning.connected }
+            assertFalse(mic.forwarding)
+            until { restarted.ready && returning.reconnects > 0 && returning.connected && mic.forwarding }
             assertEquals(1, restarted.reconnects)
-            val afterSwitch = Link(subStore.read()!!, "", second, subStore, {}, {}, loopback)
-            afterSwitch.start()
-            until { afterSwitch.connected }
+            restarted.capture(tone(), SystemClock.elapsedRealtime())
+            until { heard.size == 2 }
             restarted.revoke()
+            assertFalse(mic.forwarding)
             until { restarted.trusted.isEmpty() && subStore.read() == null }
             restarted.stop()
+            assertTrue(mic.closed)
         } finally {
             http?.dispatcher?.cancelAll()
             fixture.destroy()
