@@ -217,11 +217,13 @@ class Attempt {
     this.socket.binaryType = "arraybuffer";
     let queue = Promise.resolve();
     this.socket.onmessage = event => {
+      // Timestamp delivery before waiting on earlier messages.
+      const received = this.listener.stats ? performance.now() : undefined;
       queue = queue.then(() => {
         if (this.closed) return;
         if (event.data instanceof ArrayBuffer) {
           requireValid(this.state === "joined" && this.audio);
-          if (this.sound.expecting) return this.listener.play(event.data);
+          if (this.sound.expecting) return this.listener.play(event.data, received);
           return;
         }
         requireValid(typeof event.data === "string" && event.data.length <= 2048);

@@ -138,6 +138,9 @@ function connect(device, ticket = "") {
         el("detail").textContent = warning ? "The phone is still replying." : "Keep this tab visible and your device awake.";
       }
       if (el("mic").textContent !== label) el("mic").textContent = label;
+      const debug = link.listener.diagnostics(location.hash === "#debug" && value.sound.mode === "live");
+      el("audio-debug").hidden = !debug;
+      setText("audio-debug", debug);
       soundPanel(value.sound);
       el("level").hidden = !value.sound.expecting || warning;
       el("level").value = Math.max(0, 60 + 20 * Math.log10(Math.max(.001, level)));

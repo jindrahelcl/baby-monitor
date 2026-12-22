@@ -48,4 +48,16 @@ listener.clear();
 listener.schedule(node, 201);
 assert.ok(Math.abs(node.at - 201.1) < 1e-6);
 assert.equal(node.playbackRate.value, 1);
+
+listener.clear();
+listener.context = { currentTime: 0 };
+assert.equal(listener.diagnostics(false), "");
+listener.diagnostics(true);
+listener.schedule(node, 0);
+listener.schedule(node, .04);
+assert.match(listener.diagnostics(true), /playback gaps 0/);
+listener.schedule(node, .35);
+assert.match(listener.diagnostics(true), /playback gaps 1/);
+assert.equal(listener.diagnostics(false), "");
+assert.equal(listener.stats, null);
 console.log("Steady audio, recurring stalls, burst delivery, recovery and clock drift passed.");

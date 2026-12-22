@@ -206,12 +206,21 @@ async def audio_check(page, start, owner, key):
     pending = await read(phone, "probe")
     await page.click("#listen")
     await expect(page.locator("#listen")).to_have_text("Stop listening")
+    debug = page.locator("#audio-debug")
+    await expect(debug).to_be_hidden()
+    await page.evaluate("location.hash = 'debug'")
     await reply(pending=pending)
     await reply(True, late=True)
     assert await page.evaluate("window.played.length") == 0
     await reply(True)
     await wait_for_audio(page, "played", 4)
     assert await page.evaluate("window.played") == [[16000, 640, -2048, -1669]] * 4
+    # Eight late frames and four duplicates were delivered but discarded.
+    await expect(debug).to_contain_text("In 16 (avg")
+    await expect(debug).to_contain_text("dropped 12 (8 late, 0 full)")
+    await expect(debug).to_contain_text("playback gaps")
+    await page.evaluate("location.hash = ''")
+    await expect(debug).to_be_hidden()
     await expect(page.locator("#mic")).to_have_text("No fresh audio", timeout=3500)
     await expect(page.locator("#title")).to_have_text("Check audio")
     await reply(True, "muted")

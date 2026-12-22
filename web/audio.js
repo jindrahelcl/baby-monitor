@@ -67,6 +67,7 @@ export class Listener {
   }
 
   clear() {
+    this.stats = null;
     this.generation = Symbol();
     this.lease = null;
     this.last = this.next = this.level = this.catchUp = 0;
@@ -102,25 +103,57 @@ export class Listener {
     if (generation === this.generation && listen === this.key) this.lease = { key, sent, count: 0 };
   }
 
-  async play(data) {
+  diagnostics(enabled) {
+    if (!enabled || !this.context) {
+      this.stats = null;
+      return "";
+    }
+    const now = performance.now();
+    const s = this.stats ??= { start: now, packets: 0, dropped: 0, late: 0, full: 0,
+      gaps: 0, last: null, wait: 0, processing: 0 };
+    const rate = now - s.start < 1000 ? "…" : (1000 * s.packets / (now - s.start)).toFixed(1);
+    const buffered = Math.max(0, Math.round(1000 * (this.next - this.context.currentTime)));
+    return `In ${s.packets} (avg ${rate}/s) · dropped ${s.dropped} (${s.late} late, ${s.full} full) · ` +
+      `playback gaps ${s.gaps} · max wait ${Math.round(s.wait)} ms · max processing ${Math.round(s.processing)} ms · buffer ${buffered} ms`;
+  }
+
+  drop(reason) {
+    if (!this.stats) return;
+    this.stats.dropped++;
+    if (reason) this.stats[reason]++;
+  }
+
+  async play(data, received) {
     requireValid(data.byteLength === 348);
+    const s = this.stats;
+    if (s) {
+      received ??= performance.now();
+      s.packets++;
+      if (s.last !== null) s.wait = Math.max(s.wait, received - s.last);
+      s.last = received;
+    }
     const lease = this.lease;
-    if (!lease) return;
+    if (!lease) return this.drop();
     const header = new DataView(data, 0, 8);
     const count = header.getUint32(0), elapsed = header.getUint32(4);
     const age = () => Date.now() - lease.sent - elapsed;
-    if (count <= lease.count || count > 256 || elapsed >= 5000 || age() < -100 || age() > 1500) return;
+    const delay = age();
+    if (count <= lease.count || count > 256 || elapsed >= 5000 || delay < -100) return this.drop();
+    if (delay > 1500) return this.drop("late");
     const iv = new Uint8Array(12);
     iv.set(new Uint8Array(data, 0, 4), 8);
     const raw = await crypto.subtle.decrypt({ name: "AES-GCM", iv, additionalData: header },
       lease.key, new Uint8Array(data, 8));
     try {
-      if (this.lease !== lease || age() > 1500) return;
+      if (this.lease !== lease) return;
+      if (s) s.processing = Math.max(s.processing, performance.now() - received);
+      if (age() > 1500) return this.drop("late");
       lease.count = count;
       const ctx = this.context;
       const now = ctx.currentTime;
       // Keep a hard ceiling even if the device stops draining its audio buffer.
-      if (ctx.state !== "running" || this.next - now > queueLimit) return;
+      if (ctx.state !== "running") return this.drop();
+      if (this.next - now > queueLimit) return this.drop("full");
       const buffer = ctx.createBuffer(1, 640, 16000);
       const peak = decodePcm(raw, buffer.getChannelData(0));
       this.level = Math.max(peak, this.level * .90);
@@ -152,6 +185,7 @@ export class Listener {
     this.arrival = now;
     const target = Math.max(.06, baseLead + this.reserve - this.late);
     if (this.next < now + .005) {
+      if (this.stats && this.next) this.stats.gaps++;
       this.next = now + target;
       this.catchUp = 0;
     }
