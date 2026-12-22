@@ -103,6 +103,10 @@ class Registry:
                 raise ValueError
             return subscriber
 
+    def approved(self, key):
+        with closing(sqlite3.connect(self.path)) as db:
+            return key in db.execute("SELECT owner, subscriber, subscriber2 FROM devices WHERE id=1").fetchone()
+
     def subscriber(self):
         return self.subscribers()[0]
 

@@ -22,6 +22,12 @@ server {
         proxy_pass http://127.0.0.1:8765;
     }
 
+    location ~ ^/v1/android/(challenge|apk)$ {
+        limit_req zone=bm_handshakes burst=6 nodelay;
+        limit_conn bm_peers 4;
+        proxy_pass http://127.0.0.1:8765;
+    }
+
     location = /v1/standby {
         limit_req zone=bm_handshakes burst=12 nodelay;
         limit_conn bm_peers 12;

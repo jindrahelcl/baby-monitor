@@ -1,4 +1,4 @@
-.PHONY: install update deploy pull server web nginx host invite enroll reset-pairing switch-monitor restore-monitor
+.PHONY: android-update install update deploy pull server web nginx host invite enroll reset-pairing switch-monitor restore-monitor
 .NOTPARALLEL:
 
 state := /var/lib/baby-monitor
@@ -13,6 +13,15 @@ deploy: install
 installed_host = $(shell awk '$$1 == "server_name" && NF == 2 { sub(/;$$/, "", $$2); print $$2 }' "$(site)")
 update: export HOST ?= $(installed_host)
 update: install
+ifneq ($(strip $(APK)),)
+update: android-update
+endif
+
+# Optional private distribution. Keep the APK outside the public web root.
+android-update: export APK := $(APK)
+android-update:
+	@test -n "$$APK" || { echo "Set APK to a release APK or Android ZIP"; exit 1; }
+	python3 -B deploy/stage-update.py "$$APK" "$(state)/update.apk"
 
 pull:
 	git pull --ff-only

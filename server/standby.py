@@ -10,7 +10,8 @@ import time
 from contextlib import suppress
 
 from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature, encode_dss_signature
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi.responses import FileResponse
 
 from identity import Registry, decode, encode, nonce, public_key, state_path, verify
 
@@ -19,6 +20,8 @@ AUDIO = "ima1"
 SOUND = "gate1"
 VIDEO = "jpg1"
 POWER = "battery1"
+RELEASE = "0.9"
+PROTOCOL = "1"
 FRAME_SIZE = 348
 LEASE = 5
 MIC_STATES = {"ok", "unchecked", "starting", "muted", "stalled", "error"}
@@ -576,9 +579,11 @@ class Session:
         if peer.power:
             capability["power"] = POWER
         # The owner must see joined before a fast subscriber's first probe.
-        await self.notify("joined", slot, viewer=peer, key=peer.key, **capability)
+        await self.notify("joined", slot, viewer=peer, key=peer.key,
+                          peerRelease=ws.state.release, **capability)
         if self.peers[slot] is peer:
-            peer.control("joined", session=self.id, key=self.key, **binding, **capability)
+            peer.control("joined", session=self.id, key=self.key, peerRelease=self.owner.state.release,
+                         **binding, **capability)
 
     async def join(self, ws, key, ticket):
         if key == self.key:
@@ -627,6 +632,34 @@ def create_app(path=None):
     async def health():
         return {"ok": True}
 
+    # Updates are independent of monitoring. A challenge is short-lived,
+    # single-use and bound to this server process. Nothing enters a URL.
+    challenges = {}
+    apk = path.with_name("update.apk")
+
+    @app.get("/v1/android/challenge")
+    async def update_challenge():
+        while len(challenges) >= 128:
+            challenges.pop(next(iter(challenges)))
+        token = nonce()
+        challenges[token] = time.monotonic() + 30
+        return {"nonce": token}
+
+    @app.get("/v1/android/apk")
+    async def update_apk(request: Request):
+        token = request.headers.get("X-Update-Nonce", "")
+        key = request.headers.get("X-Update-Key", "")
+        try:
+            if challenges.pop(token, 0) <= time.monotonic() or not key or not db.approved(key):
+                raise ValueError
+            verify(key, request.headers.get("X-Update-Proof", ""), "android-update", token)
+        except ValueError:
+            raise HTTPException(403) from None
+        if not apk.is_file():
+            return Response(status_code=204)
+        return FileResponse(apk, media_type="application/vnd.android.package-archive",
+                            headers={"Cache-Control": "private, no-store"})
+
     @app.websocket("/v1/standby")
     async def connect(ws: WebSocket):
         nonlocal active, interrupted, before_restart
@@ -638,7 +671,7 @@ def create_app(path=None):
         close_code = 1008
         try:
             challenge, channel = nonce(), nonce()
-            await send(ws, "challenge", nonce=challenge, channel=channel)
+            await send(ws, "challenge", nonce=challenge, channel=channel, release=RELEASE, protocol=PROTOCOL)
             auth = await asyncio.wait_for(receive(ws), 10)
             role, key, ticket = (field(auth, name) for name in ("role", "key", "ticket"))
             if field(auth, "type") != "auth" or role not in ("monitor", "subscriber"):
@@ -648,6 +681,12 @@ def create_app(path=None):
             if ticket and not re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket):
                 raise ValueError
             verify(key, field(auth, "signature"), "auth", role, challenge, ticket)
+            # Versions are advisory. Media and pairing still require the existing proofs.
+            release = field(auth, "release") if "release" in auth else ""
+            if auth.get("protocol", PROTOCOL) != PROTOCOL or (release and not re.fullmatch(
+                    r"[0-9]{1,3}(?:[.][0-9]{1,3}){1,2}", release)):
+                raise ValueError
+            ws.state.release = release
             ws.state.audio = auth.get("audio") == AUDIO
             ws.state.sound = auth.get("sound") == SOUND
             ws.state.video = auth.get("video") == VIDEO and ws.state.audio and ws.state.sound

@@ -8,6 +8,8 @@ import stat
 import subprocess
 import tempfile
 import unittest
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 from contextlib import closing
 from unittest.mock import patch
 
@@ -96,6 +98,60 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         ws, challenge = await self.open()
         await send(ws, "auth", **phone.auth(role, challenge, ticket))
         return ws
+
+    async def test_version_info_is_advisory_for_older_peers(self):
+        self.db.authenticate_owner(self.owner.key, self.db.issue())
+        self.db.trust(self.sub.key)
+        mon, challenge = await self.handshake()
+        self.assertEqual((challenge["release"], challenge["protocol"]), ("0.9", "1"))
+        await send(mon, "auth", **self.owner.auth("monitor", challenge["nonce"]), release="0.9")
+        await read(mon, "ready")
+        older = await self.login(self.sub)
+        self.assertEqual((await read(mon, "joined"))["peerRelease"], "")
+        self.assertEqual((await read(older, "joined"))["peerRelease"], "0.9")
+        for extra in (dict(protocol="2"), dict(release="bad version")):
+            ws, msg = await self.handshake()
+            await send(ws, "auth", **Phone().auth("subscriber", msg["nonce"]), **extra)
+            await self.denied(ws)
+
+    async def test_private_android_update_checks_pairing_and_single_use_proof(self):
+        def get(endpoint, headers):
+            url = self.url.replace("ws:", "http:").replace("/standby", "/android/" + endpoint)
+            try:
+                with urlopen(Request(url, headers=headers), timeout=3) as response:
+                    return response.status, response.read()
+            except HTTPError as error:
+                return error.code, b""
+
+        async def proof(phone):
+            status, data = await asyncio.to_thread(get, "challenge", {})
+            self.assertEqual(status, 200)
+            token = json.loads(data)["nonce"]
+            return {"X-Update-Nonce": token, "X-Update-Key": phone.key,
+                    "X-Update-Proof": phone.sign("android-update", token)}
+
+        async def download(headers, expected):
+            status, body = await asyncio.to_thread(get, "apk", headers)
+            self.assertEqual(status, expected)
+            if status == 200:
+                self.assertEqual(body, b"synthetic release")
+
+        self.db.authenticate_owner(self.owner.key, self.db.issue())
+        self.db.trust(self.sub.key, 1)
+        await download(await proof(self.owner), 204)
+        self.path.with_name("update.apk").write_bytes(b"synthetic release")
+        await download({}, 403)
+        await download(await proof(Phone()), 403)
+        wrong = await proof(self.sub)
+        wrong["X-Update-Key"] = self.owner.key
+        await download(wrong, 403)
+        headers = await proof(self.owner)
+        await download(headers, 200)
+        await download(headers, 403)
+        await download(await proof(self.sub), 200)
+        old = await proof(self.sub)
+        self.db.trust(None, 1)
+        await download(old, 403)
 
     async def denied(self, ws):
         with self.assertRaises(ConnectionClosed):
