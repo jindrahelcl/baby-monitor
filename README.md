@@ -2,7 +2,7 @@
 
 A personal Android baby monitor with a browser subscriber and self-hosted Raspberry Pi backend. See the [development plan](docs/development-plan.md) for milestones and privacy requirements.
 
-## Overnight checks · v0.8
+## Everyday controls · v0.9
 
 Start the monitor locally on an Android phone. Up to two approved devices can connect at once. Each can listen, watch, receive alerts or stay in standby. Detector settings are shared. Each receiver controls its own loss alarm.
 
@@ -31,7 +31,16 @@ Stop monitoring. From the Pi checkout, run the following command as the regular 
 git pull --ff-only && sudo make update
 ```
 
-Install the v0.8 APK over the existing app on each phone and refresh the browser. The Pi adds a second subscriber slot if needed. Existing pairings stay in place.
+Install the v0.9 APK over the existing app on each phone and refresh the browser. The Pi adds a second subscriber slot if needed. Existing pairings stay in place.
+
+### Everyday controls
+
+- **Listening.** Your last listening mode comes first next time. Tap to start. Every new connection starts with listening, video and the loss alarm off. Automatic retries during a session preserve your choices.
+- **Volume.** Adjust **Listening volume** on a receiver. The browser shows the slider while listening or waiting for sound. This changes only room audio on this receiver. Alerts keep their own volume.
+- **Settings.** The monitor remembers the shared threshold and timing after a verified change. Each receiver remembers its own alarm delay and alert options. Test and arm the alarm again for each new connection.
+- **Names.** On the running monitor tap **Manage** beside an approved subscriber to rename or revoke it. On a disconnected receiver use **Name this monitor** on Android or **Manage monitor** in the browser. Names stay on the device where you enter them.
+- **Diagnostics.** Open **Connection details** for live counters. In the browser, open it while listening live to see playback gaps, packet waits and buffer duration. **Session report** shows totals for this run.
+- **Updates.** A version warning helps identify which component needs updating. After v0.9 is installed, a disconnected paired phone can use **Check for updates** to fetch a [release staged on the Pi](deploy/README.md#stage-an-android-update). Confirm installation in Android.
 
 ### Try the overnight checks
 
@@ -47,7 +56,7 @@ The report counts loss alarm attempts, long reply gaps, recovered interruptions 
 2. Try zoom and drag to pan. Check fullscreen and picture-in-picture where available. Hide the tab without picture-in-picture and check the camera closes. Check that listening can continue.
 3. On the monitor, choose **Pair another subscriber**. Scan the new code on the second receiver and compare the four groups before approving. You can also use two separate browser profiles with their own invitations.
 4. Choose **Listen** on one receiver and watch silently on the other. Change the sound threshold and verify both show the new value. Watch on both, stop video on one and then disconnect it. Check the other still has a fresh picture.
-5. Stop the last video request and check the camera closes. Verify **Stop monitor** ends both connections. Test **Revoke subscriber** only on a device you plan to pair again.
+5. Stop the last video request and check the camera closes. Verify **Stop monitor** ends both connections. Test **Manage** → **Revoke** only on a device you plan to pair again.
 
 ### Quick test with one install
 
@@ -57,7 +66,7 @@ The report counts loss alarm attempts, long reply gaps, recovered interruptions 
 4. **Try live audio and recovery.** Choose **Listen**. In the browser tap **Test & arm alarm** and check for two short tones. Turn off Wi-Fi on the monitor while mobile data is available. Leave the receiver alone and check audio returns. Try the reverse switch.
 5. **Trigger a loss.** Disable both networks on the monitor. Expect a warning and a repeating alarm about 15 seconds after the last good update. Click **Silence alarm**. The warning should remain. Restore Wi-Fi and check audio returns and the alarm arms again. A deliberate **Stop monitor** on the connected phone should end things quietly.
 
-The detector starts each monitor session at −35 dBFS, 0.4 seconds of sustained sound and 10 seconds of quiet. The meter shows the peak digital input level. Moving the threshold toward zero requires louder sounds. Further sounds during the quiet countdown extend the event. The pre-trigger buffer exists only in memory during automatic listening. It starts empty when enabled and clears on interruption or stop.
+The detector defaults to −35 dBFS, 0.4 seconds of sustained sound and 10 seconds of quiet. Starting with v0.9 the monitor restores your last applied values. The meter shows the peak digital input level. Moving the threshold toward zero requires louder sounds. Further sounds during the quiet countdown extend the event. The pre-trigger buffer exists only in memory during automatic listening. It starts empty when enabled and clears on interruption or stop.
 
 Use **Start standby** to check the connection and loss alarm without opening the microphone. If modes are missing, check that the phone used **Start monitor**, both Pi components were updated and the receiver is current.
 
@@ -68,7 +77,7 @@ Use **Start standby** to check the connection and loss alarm without opening the
 - An acknowledged alarm remains silent for that interruption. If a failure clears on its own, the alarm stops automatically. Recovery needs a verified reply from the same run, a healthy microphone if enabled and fresh audio when playback is expected. An unconfirmed end stays visible until you disconnect. Confirmed Stop, confirmed revocation and manual **Disconnect** turn the alarm off.
 - **Android receiver.** After connecting, check alarm volume, notification permission and Do Not Disturb exceptions. Choose sound, vibration or both in **Change settings**. Tap **Test alarm in 5 seconds** and lock the phone. Check that you actually hear or feel the test, then tap **Arm loss alarm**. Try a real interruption across Bedtime activation. The notification offers **Silence** during an alarm. The app cannot guarantee delivery or override system settings.
 - **Browser receiver.** A suspended page, sleeping device, muted tab or blocked audio can prevent alerts. Confirm you hear the test. Closing or refreshing the tab ends the alarm.
-- **Power and recovery.** With v0.8 on all devices, a monitor using its microphone reports its battery level and charger status. By default an armed receiver alerts once when the monitor is unplugged or its unplugged battery reaches 20% or less. A single short cue after a loss alarm clears is optional and starts off. Change these options before arming.
+- **Power and recovery.** With v0.8 or later on all devices, a monitor using its microphone reports its battery level and charger status. By default an armed receiver alerts once when the monitor is unplugged or its unplugged battery reaches 20% or less. A single short cue after a loss alarm clears is optional and starts off. Change these options before arming.
 
 The devices use the existing HTTPS site. Audio and video pass through the Pi in encrypted blocks only while requested. This version makes no recordings. Opening **Sound settings** requests level readings. The Pi can see those readings, settings and event timing. Closing the panel stops the readings.
 
@@ -79,13 +88,13 @@ Upgrading from Monitor Standby v0.2? The new app installs separately. Follow the
 1. Follow the [Pi installation guide](deploy/README.md) to start the service and configure HTTPS. For first enrollment, tap **Scan QR code** on the monitor and scan the setup code in the Pi terminal. Confirm the hostname.
 2. On the monitor, tap **Start standby**, allow notifications, then tap **Pair a subscriber**. Leave the two-minute QR code on screen.
 3. On a laptop, open the dedicated HTTPS site in a regular browser profile. Choose **Use Pi invitation** to copy the command, run it over SSH and paste the private result into the browser. Or choose **Scan QR with webcam** and hold up the phone. For an Android subscriber, scan the QR with the app and tap **Request pairing**.
-4. Compare all four fingerprint groups. Tap **Codes match · Approve** on the monitor only if they match. Expect **Subscriber authenticated** on the monitor and **Connected** in the browser.
-5. Lock the phone for five minutes. Leave the browser visible. Check that the last reply stays fresh. Unlock the phone and check **Verified while screen off** and **Reconnect attempts**. A successful uninterrupted run has a growing count of verified exchanges and zero retries.
+4. Compare all four fingerprint groups. Tap **Codes match · Approve** on the monitor only if they match. Check the subscriber status on the monitor and look for **Connected** in the browser.
+5. Lock the phone for five minutes. Leave the browser visible. Check that the last reply stays fresh. Unlock the phone and open **Connection details** to check **Verified while screen off** and **Reconnect attempts**. A successful uninterrupted run has a growing count of verified exchanges and zero retries.
 6. Tap **Stop standby**. The browser should disconnect. Tap **Start standby** on the phone and **Connect** in the same browser profile. Reconnecting needs no new invitation.
 
 While active, the app holds a partial wake lock and shows a silent notification with a Stop action. Stopping, a process kill or a reboot requires a new local start and a manual connection. See the [audio test](#quick-test-with-one-install) to try the microphone after pairing.
 
-Choose **Pair another subscriber** to add a second device. To remove a subscriber, check its number and fingerprint and choose the matching **Revoke subscriber** button. The other pairing stays active. Clearing browser data or choosing **Forget this browser** removes the local key only. Keep invitations, fingerprints and hostnames private.
+Choose **Pair another subscriber** to add a second device. To remove a subscriber, tap **Manage**, check the number and fingerprint, then confirm **Revoke**. The other pairing stays active. Clearing browser data or choosing **Manage monitor** → **Forget this browser** removes the local pairing and preferences. Revoke the device on the monitor to free its slot. Keep invitations, fingerprints and hostnames private.
 
 ## M0 · Monitor Check
 
@@ -132,7 +141,7 @@ cd android
 ./gradlew :standby:testDebugUnitTest --rerun-tasks
 ```
 
-For a quick check with Node.js 24, run `node server/tests/overnight.mjs`, `node server/tests/alarm.mjs` and `node server/tests/sound.mjs` from the repository root. They simulate twelve hours of interruptions and twelve hours of automatic listening with long quiet periods. They also check missed alarm attempts, power alerts, settings and repeated alerts.
+For a quick check with Node.js 24, run `node server/tests/preferences.mjs`, `node server/tests/overnight.mjs`, `node server/tests/alarm.mjs` and `node server/tests/sound.mjs` from the repository root. They simulate twelve hours of interruptions and twelve hours of automatic listening with long quiet periods. They also check missed alarm attempts, power alerts, settings and repeated alerts.
 
 Run `node server/tests/video.mjs` for video reassembly, decoder backpressure and expiry, and `node server/tests/playback.mjs` for audio timing.
 

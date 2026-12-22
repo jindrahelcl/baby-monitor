@@ -71,7 +71,7 @@ Run each role's tests independently on a single phone. No Pi, second phone or AD
 
 ## Milestones
 
-**Current step.** Run the [v0.8 overnight checks](#m5-overnight-checks) on physical devices. Start with the [short test](../README.md#try-the-overnight-checks) and [two receivers](../README.md#check-the-camera-and-both-receivers). The earlier microphone, sound, locked camera, revocation and Bedtime checks remain open.
+**Current step.** Install v0.9, try the [everyday controls](../README.md#everyday-controls) and run the [short test](../README.md#try-the-overnight-checks). Keep the [two-receiver check](../README.md#check-the-camera-and-both-receivers) and the [physical overnight trial](#m5-overnight-checks) open.
 
 The order and timing values are proposals. Update status and record Android versions, sanitized observations and remaining issues as work proceeds. Keep device identifiers and raw diagnostics private.
 
@@ -83,6 +83,7 @@ The order and timing values are proposals. Update status and record Android vers
 | M3 | Sound detection and automatic listening in v0.6 · Physical tests pending | Adjust detection remotely. Verify notifications without audio, five-second pre-roll, repeated triggers and return to silence. |
 | M4 | Video and two subscribers in v0.7 · Physical tests pending | Add video to Android and the browser. Run two subscribers with different modes. Stop one without disturbing the other. Verify no unwanted media in standby. |
 | M5 | Automated checks in v0.8 · Physical trial pending | Run overnight on the actual devices. Check lock, unplugging, incoming calls, automatic DND, Pi restart, relay fallback, network loss and phone reboot. Record missed alerts and recovery times. |
+| M6 | Everyday controls in v0.9 · Physical installation pending | Restore preferences without starting media, identify and revoke subscribers, check mixed versions, inspect connection details and install a private update on Android. |
 
 **Planned audio quality control.** Add a sample rate selector under **Sound settings**. Let the subscriber switch remotely between 8 kHz for lower bandwidth, 16 kHz by default and 24 kHz for higher fidelity without restarting the monitor. Verify each rate on Android, the Pi relay and the browser, and measure bandwidth during live listening.
 
@@ -107,7 +108,7 @@ The order and timing values are proposals. Update status and record Android vers
 - The monitor reports recent microphone progress, system mute and client silencing where Android exposes them. The subscriber separately checks incoming audio freshness. Neither a stream of zero samples nor a moving meter proves the room is audible. Test with a real sound.
 - The Pi forwards encrypted 40 ms blocks on the existing secure WebSocket. The prototype uses mono 16 kHz IMA ADPCM, 25 packets of 348 bytes per second, about 31 MB per hour per leg before transport and control overhead. No recording or direct peer connection is implemented. An outage can interrupt playback and late frames are discarded.
 - Browser playback starts with 100 ms of buffering. The queue grows as needed up to 1.5 seconds including the next block. After 20 seconds without a comparable delay the extra reserve shrinks by 10 ms per second. Playback can slow by up to 3% or speed up by up to 4.5%. Both receivers skip packets that arrive more than 1.5 seconds late. Long outages can still cause gaps. Run `node server/tests/playback.mjs` to simulate bursts, stalls, clock drift and recovery.
-- During live listening, `#debug` shows elapsed time and cumulative counts of packet waits over 100, 300, 600 and 1000 ms. One wait can cross several thresholds. The browser clears these counters when listening stops, the link resets or debug mode is disabled.
+- During live listening, **Connection details** (or `#debug`) shows elapsed time and cumulative counts of packet waits over 100, 300, 600 and 1000 ms. One wait can cross several thresholds. The browser clears these counters when listening stops, the link resets or you close **Connection details**.
 - Device signatures bind the request, reply, channel, fresh probe, microphone state and ephemeral P-256 public keys. Each grant uses a fresh sender key. Both endpoints derive an AES-256-GCM key with ECDH and HKDF-SHA-256. The authenticated header contains a packet counter and elapsed time. The listener rejects duplicate, stale and invalid packets. This prototype has no independent security review. The browser depends on the integrity of the code served by the Pi.
 - Reconnection discards the previous media keys and queued audio. The subscriber can restore its listening choice after verifying the same local run. A new local start needs manual connection and listening. The v0.5 relay allows the approved subscriber to retry after a service restart even if it reconnects first. No additional device state is saved.
 
@@ -121,7 +122,7 @@ The order and timing values are proposals. Update status and record Android vers
 
 ## M3 sound detection prototype
 
-- With a local microphone session and an approved receiver in **Alert only** or **Listen on sound**, the monitor compares the peak of each 40 ms block with a fixed threshold. The defaults are −35 dBFS for 400 ms and a ten-second quiet timeout. An input gap over 160 ms breaks the run. A new monitor session restores defaults.
+- With a local microphone session and an approved receiver in **Alert only** or **Listen on sound**, the monitor compares the peak of each 40 ms block with a fixed threshold. The defaults are −35 dBFS for 400 ms and a ten-second quiet timeout. An input gap over 160 ms breaks the run. Since v0.9 the monitor restores the last applied detector values for the next session.
 - Both clients negotiate detection alongside audio. The receiver requests a mode, optional level readings and any new settings on a verified probe. The monitor confirms the values it applied. A transition or a requested level update carries the channel, latest answered probe, an increasing sequence and the monitor’s signature. Such updates cannot extend a media grant or reset the connection alarm.
 - In **Alert only** the receiver plays one short cue per event. Android uses the current sound and vibration choices. The room audio stays on the monitor. Opening the settings panel requests digital levels roughly twice a second. Levels, settings and event timing are visible to the Pi. No event history is stored on disk.
 - **Listen on sound** keeps up to 125 recent blocks in memory on the monitor during a valid grant. On detection the monitor sends one buffered block per new block, so the onset is audible and playback can lag by five seconds. A new trigger extends the same playback cursor through overlapping intervals. Silence between events requires no audio traffic. Switching modes, losing the grant, a network change, muted capture and stopping all clear buffered audio.
@@ -153,6 +154,14 @@ The relay tests restart a local server with two receivers. Chromium also reconne
 | Reboot last | Reboot the monitor without pressing Stop. The receiver should alarm. The phone must stay stopped until a new local Start. Reconnect and re-arm for the new session. |
 
 Keep a private note of the Android versions, alarm delay, interruption, expected and heard alerts, output warnings and recovery time. Record inaudible alerts separately from missing attempts. The in-memory **Session report** does not survive a receiver restart. A deliberate Stop ends monitoring quietly. An unexpected service shutdown no longer sends the same confirmation as a deliberate Stop.
+
+## M6 everyday controls
+
+- The monitor keeps one shared detector configuration. Receivers remember their alarm choices, listening volume and last used listening mode. A new connection always starts quietly. Recovery of a verified session keeps its current mode.
+- Rename approved subscribers on the monitor. Check that renaming one leaves the second unchanged and revocation clears the old name before the slot is reused. Local names are for display. Keep comparing fingerprints when pairing.
+- Version warnings identify an older relay or a different peer release. Legacy devices negotiate supported features as before. An explicit incompatible protocol stops connection before a setup code is sent.
+- For the first upgrade, install v0.9 over the current app. Use a disconnected paired phone to check an empty update channel or a copy of the same version. Both should report no newer update. With a later [staged APK](../deploy/README.md#stage-an-android-update), verify Android asks for approval and preserves the pairing after installation.
+- Automated checks cover legacy and mismatched versions, saved settings, private downloads, invalid and older packages, pairing and revocation. A real system installer and the physical overnight checks still need devices.
 
 ## Implementation references
 

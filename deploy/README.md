@@ -19,11 +19,24 @@ curl -fsS http://127.0.0.1:8765/healthz
 
 The installer builds and tests a virtual environment as your login user. It then uses sudo to install a dedicated service account, a runtime under /opt/baby-monitor and a systemd unit. State lives under /var/lib/baby-monitor. It does not configure nginx or change DNS. For updates, run `git pull --ff-only` and repeat `./deploy/install-service` outside an active session. A restart ends standby. Previous runtime directories are retained for rollback.
 
-## Update an existing installation to v0.8
+## Update an existing installation to v0.9
 
 Stop the session. For an installation using the supplied nginx template, run `git pull --ff-only && sudo make update` in the Pi checkout. The update reads the hostname from the dedicated nginx site, installs the relay and browser, and replaces that site with the latest template. If you have customized the site, use `sudo make server web` and review the nginx limits separately.
 
 The relay adds a nullable second subscriber column on startup if needed. It keeps existing approvals in place. Install the APK over the existing Android app and refresh the browser. See the [overnight checks](../README.md#try-the-overnight-checks) and [two-receiver test](../README.md#check-the-camera-and-both-receivers).
+
+## Stage an Android update
+
+The first upgrade to v0.9 uses the existing APK installation method. Later, place a trusted release APK or single-APK ZIP on the Pi. From the checkout, pass its path to the update command.
+
+```sh
+git pull --ff-only
+sudo make update APK="$HOME/BabyMonitor-0.9-Android.zip"
+```
+
+This example stages v0.9. Substitute the next release filename when available. Run `sudo make android-update APK="$HOME/BabyMonitor-0.9-Android.zip"` to replace only the update without restarting the relay. Without the APK argument, a normal update leaves the staged file alone. The Pi keeps one file at `/var/lib/baby-monitor/update.apk` outside the web root.
+
+On a disconnected paired phone, tap **Check for updates**. This downloads the package over HTTPS from the saved server. If it is newer and matches the installed app, tap **Install**. Android may ask you to allow installation from Baby Monitor. Return to the app and tap **Install** again. The existing app and its pairings stay in place.
 
 ## Install or update the browser subscriber
 
@@ -89,7 +102,7 @@ sudo make reset-pairing
 
 This stops the relay, clears the monitor enrollment and every subscriber in place, prints a fresh setup QR code and starts the relay again. It creates no backup. The command reads the hostname from the dedicated nginx site. For a custom site, supply `HOST=monitor.example.com`.
 
-Scan the QR code on the phone and tap **Start monitor**. In the browser select **Forget this browser** and pair again. Normal app updates keep the pairing.
+Scan the QR code on the phone and tap **Start monitor**. In the browser select **Manage monitor** → **Forget this browser** and pair again. Normal app updates keep the pairing.
 
 ## Switch from Monitor Standby v0.2
 
@@ -117,6 +130,8 @@ Paste the entire line into **Use Pi invitation** and click **Request pairing**. 
 
 ## Trust boundaries
 
+In v0.9 only an enrolled monitor or approved subscriber that answers a fresh one-use challenge can download the staged APK. No active monitoring session is needed. The phone checks the package ID, signer, increasing version code and minimum Android version before opening the system installer. A version label in the standby handshake is advisory and never grants device access.
+
 In v0.8 a microphone-enabled monitor can include battery percentage and charger status in a signed reply to a paired receiver. Both peers must support the feature. These readings are visible to the Pi. The relay does not store them. Each receiver keeps its session report in memory only.
 
 - One service worker handles one active monitor and up to two independently approved subscribers. SQLite stores device public keys and a digest of a pending setup ticket. No unattended registration is available.
@@ -127,6 +142,6 @@ In v0.8 a microphone-enabled monitor can include battery percentage and charger 
 - In v0.5 an armed subscriber checks a monitor confirmation bound to the current channel and last answered probe before accepting a quiet Stop or revocation. After a relay restart, the already approved subscriber can ask to keep retrying while waiting for the phone. No client can create or restart a monitor session this way.
 - In v0.6 the paired subscriber can request sound alerts, automatic listening and level readings. The relay sees the selected mode, detector settings, event timing and requested readings. It forwards encrypted audio only for live listening or triggered playback under a current grant. No additional services or stored event history are required.
 - In v0.7 a locally video-enabled monitor can also respond to fresh signed requests for live video. Each subscriber has separate media grants and queues. The Pi can observe requests, timing, sizes and camera status. It drops queued pictures under pressure and clears media on grant changes, disconnects and revocation.
-- The browser stores a non-exportable signing key and the monitor binding in IndexedDB after the first verified reply. Anyone with access to that browser profile can use the pairing. The Pi serves the browser code and must be trusted. The browser has no third-party network dependencies.
+- The browser stores a non-exportable signing key and the monitor binding in IndexedDB after the first verified reply. It keeps local control preferences and the chosen name in the same store. Anyone with access to that browser profile can use the pairing. The Pi serves the browser code and must be trusted. The browser has no third-party network dependencies.
 - The QR decoder is [jsQR 1.4.0](https://github.com/cozmo/jsQR), bundled locally under the [Apache 2.0 license](../web/jsQR-LICENSE.txt). The minified script uses the npm package's `dist/jsQR.js` with Terser 5.44.1, `-c -m --format ascii_only` and an attribution header.
 - This is a prototype. Do not use it to supervise a child. Do not enable frame-level request logging, publish setup codes or include production data in bug reports. Alarm delivery still needs physical testing. Locked camera operation and overnight reliability still need physical testing.
