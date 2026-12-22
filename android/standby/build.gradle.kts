@@ -10,8 +10,8 @@ android {
         applicationId = "dev.babymonitor"
         minSdk = 26
         targetSdk = 37
-        versionCode = 9
-        versionName = "0.7"
+        versionCode = 10
+        versionName = "0.8"
     }
 }
 

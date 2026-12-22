@@ -22,6 +22,7 @@ import kotlin.math.sin
 internal interface AlarmOutput {
     fun check(options: AlarmOptions): String
     fun play(options: AlarmOptions): String
+    fun recovered(options: AlarmOptions): String = play(options)
     fun stop()
 }
 
@@ -64,7 +65,10 @@ internal class AlarmPulse(context: Context) : AlarmOutput {
         "Could not check alarm settings"
     }
 
-    override fun play(options: AlarmOptions): String {
+    override fun play(options: AlarmOptions) = signal(options, false)
+    override fun recovered(options: AlarmOptions) = signal(options, true)
+
+    private fun signal(options: AlarmOptions, recovery: Boolean): String {
         stop()
         val problems = mutableListOf<String>()
         if (options.sound) {
@@ -77,7 +81,7 @@ internal class AlarmPulse(context: Context) : AlarmOutput {
                     }.build()
                 focus = request
                 if (audio?.requestAudioFocus(request) == AudioManager.AUDIOFOCUS_REQUEST_GRANTED) {
-                    val pcm = tone.duplicate()
+                    val pcm = tone.duplicate().apply { if (recovery) limit(6400 * 2) }
                     val bytes = pcm.remaining()
                     val track = AudioTrack.Builder().setAudioAttributes(attributes)
                         .setAudioFormat(AudioFormat.Builder().setSampleRate(16000)
@@ -100,7 +104,8 @@ internal class AlarmPulse(context: Context) : AlarmOutput {
             try {
                 val motor = checkNotNull(vibrator)
                 check(motor.hasVibrator())
-                val effect = VibrationEffect.createWaveform(longArrayOf(0, 250, 140, 340), -1)
+                val effect = if (recovery) VibrationEffect.createOneShot(180, VibrationEffect.DEFAULT_AMPLITUDE)
+                    else VibrationEffect.createWaveform(longArrayOf(0, 250, 140, 340), -1)
                 if (Build.VERSION.SDK_INT >= 33) {
                     motor.vibrate(effect, VibrationAttributes.Builder()
                         .setUsage(VibrationAttributes.USAGE_ALARM).build())

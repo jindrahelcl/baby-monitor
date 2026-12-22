@@ -1,6 +1,7 @@
 package dev.babymonitor.standby
 
-internal data class AlarmOptions(val delay: Int = 15, val sound: Boolean = true, val vibrate: Boolean = true) {
+internal data class AlarmOptions(val delay: Int = 15, val sound: Boolean = true, val vibrate: Boolean = true,
+                                 val power: Boolean = true, val recovery: Boolean = false) {
     init {
         require(delay in listOf(10, 15, 30, 60))
         require(sound || vibrate)
@@ -32,7 +33,8 @@ internal class LossWatch {
     private var expectsMic = false
     private var lastReply = 0L
     private var lastAudio: Long? = null
-    private var failedSince: Long? = null
+    var failedSince: Long? = null
+        private set
     private var testAt: Long? = null
     val testing get() = testAt != null
     val testRinging get() = testing && ringing

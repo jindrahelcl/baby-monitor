@@ -52,7 +52,8 @@ internal class Link(
     input: Input? = null,
     output: Output = Speaker(),
     private val unusedSetup: (Scan) -> Unit = {},
-    val camera: VideoInput? = null
+    val camera: VideoInput? = null,
+    private val supply: (() -> String)? = null
 ) : WebSocketListener() {
     private val isMonitor = config.role == MONITOR
     private val forwarding = BooleanArray(2)
@@ -80,6 +81,12 @@ internal class Link(
         set(value) { receiver.display = value }
 
     val watch = LossWatch()
+    val report = SessionReport()
+    private var reportsPower = false
+    var power: MonitorPower? = null
+        private set
+    val powerLabel get() = if (!reportsPower || !connected || SystemClock.elapsedRealtime() - lastProof >= LEASE_MS) ""
+        else power?.label ?: "Monitor battery unknown"
     private var answered = ""
     var terminal = false
         private set
@@ -114,8 +121,10 @@ internal class Link(
     val ready get() = session.isNotEmpty()
 
     fun sampleAlarm(now: Long = SystemClock.elapsedRealtime()) {
-        if (!isMonitor) watch.observe(now, lastProof.takeIf { connected }, audio.health,
-            audio.expecting, audio.lastSound, terminal)
+        if (isMonitor) return
+        val proof = lastProof.takeIf { connected }
+        watch.observe(now, proof, audio.health, audio.expecting, audio.lastSound, terminal)
+        report.observe(now, proof, watch)
     }
 
     fun armAlarm(): Boolean {
@@ -156,7 +165,7 @@ internal class Link(
         return false
     }
 
-    private fun mediaDescription() = audio.describe() + videoStatus + peers.joinToString { it.summary() }
+    private fun mediaDescription() = audio.describe() + videoStatus + powerLabel + peers.joinToString { it.summary() }
 
     private fun publishAudio() {
         val current = mediaDescription()
@@ -288,8 +297,10 @@ internal class Link(
             val media = if (!isMonitor || audio.input != null) arrayOf("audio" to AUDIO, "sound" to SOUND) else emptyArray()
             val slots = if (isMonitor) arrayOf("multi" to "2") else emptyArray()
             val video = if (!isMonitor || camera != null) arrayOf("video" to VIDEO) else emptyArray()
+            val battery = if (!isMonitor || supply != null && audio.input != null)
+                arrayOf("power" to POWER) else emptyArray()
             if (!send("auth", "role" to config.role, "key" to id.key, "ticket" to credential,
-                "signature" to id.sign("auth", config.role, n, credential), *continuity, *media, *slots, *video)) return
+                "signature" to id.sign("auth", config.role, n, credential), *continuity, *media, *slots, *video, *battery)) return
             status = "Verifying device…"
             return
         }
@@ -353,6 +364,7 @@ internal class Link(
                         p.key = key
                         p.joined = true
                         p.audio.joined(audio.input != null && msg.optString("audio") == AUDIO, msg.optString("sound") == SOUND)
+                        p.power = supply != null && p.audio.controls && msg.optString("power") == POWER
                         p.video = multi && pump != null && p.audio.controls && msg.optString("video") == VIDEO
                         connected = true
                         status = "Verifying subscriber…"
@@ -408,7 +420,7 @@ internal class Link(
         require(n !in p.recent)
         val options = p.audio.options
         val reply = if (p.audio.available) p.audio.respond(msg, p.key, id, session, n,
-            if (p.video) p.camera else null, pump?.state ?: "idle")
+            if (p.video) p.camera else null, pump?.state ?: "idle", if (p.power) supply?.invoke() else null)
         else {
             Identity.verify(p.key, msg.getString("signature"), "probe", session, n)
             arrayOf("signature" to id.sign("reply", session, n))
@@ -450,6 +462,7 @@ internal class Link(
                     return end("Sound detection unavailable. Check the monitor and reconnect.")
                 binding = next
                 audio.joined(enabled, sound)
+                reportsPower = enabled && sound && msg.optString("power") == POWER
                 receiver.joined(enabled && sound && msg.optString("video") == VIDEO)
                 inviteExpiry = 0L
                 status = "Verifying monitor…"
@@ -460,10 +473,15 @@ internal class Link(
                 require(n == pendingNonce)
                 val before = audio.options
                 val applying = audio.applying
-                if (audio.available) audio.accept(msg, config.owner, session, n, lastProbe, receiver.takeIf { videoAvailable })
+                if (audio.available) audio.accept(msg, config.owner, session, n, lastProbe,
+                    receiver.takeIf { videoAvailable }, reportsPower)
                 else Identity.verify(config.owner, msg.getString("signature"), "reply", session, n)
                 if (SystemClock.elapsedRealtime() - lastProbe >= LEASE_MS) return lost("Late monitor reply.")
                 proof()
+                if (reportsPower) {
+                    power = MonitorPower.read(msg.getString("power"))
+                    report.power(power, watch)
+                }
                 if (!connected) store.save(config)
                 pendingNonce = ""
                 lastProof = SystemClock.elapsedRealtime()
@@ -583,6 +601,18 @@ internal class Link(
         update()
     }
 
+    // A system shutdown is an interruption. Only a local Stop can sign
+    // an intentional end that permits a subscriber to silence its alarm.
+    fun interrupted() {
+        if (!running) return
+        running = false
+        mayRetry = false
+        detach(abort = true)
+        audio.close()
+        receiver.reset(true)
+        watch.reset()
+    }
+
     fun stop() {
         if (isMonitor && ready) {
             val extra = if (multi) closure("ended", peers[1], "2") else emptyArray()
@@ -598,6 +628,8 @@ internal class Link(
         pendingNonce = ""
         answered = ""
         pump?.reset()
+        reportsPower = false
+        power = null
         receiver.reset(false)
         peers.forEach {
             it.reset()

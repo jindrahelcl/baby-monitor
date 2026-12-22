@@ -155,7 +155,7 @@ internal class LiveAudio(val input: Input?, private val output: Output) {
     fun shareOptions(value: SoundOptions) = detector.configure(value)
 
     fun respond(msg: JSONObject, trusted: String, id: Identity, session: String, n: String,
-                video: VideoSender? = null, camera: String = "idle"): Array<Pair<String, String>> {
+                video: VideoSender? = null, camera: String = "idle", power: String? = null): Array<Pair<String, String>> {
         val mic = checkNotNull(input)
         val token = msg.getString("permit")
         val listen = msg.getString("listen")
@@ -193,14 +193,17 @@ internal class LiveAudio(val input: Input?, private val output: Output) {
         val signed = if (controls) arrayOf(request.wire(), reported.wire()) else emptyArray()
         val picture = video?.grant(watch, fresh, camera, session, n)
         val videoProof = if (picture == null) emptyArray() else arrayOf(watch, picture.first, picture.second)
-        val signature = id.sign("reply", session, n, listen, state, permit, source, *signed, *videoProof)
+        val battery = if (power == null) emptyArray() else arrayOf(power)
+        val signature = id.sign("reply", session, n, listen, state, permit, source, *signed, *videoProof, *battery)
         issued = SystemClock.elapsedRealtime()
         nextMeter = issued + 500
         progress = 0
         mic.forwarding = frames != null && (mode == SoundMode.LIVE || reported.playing)
         val fields = if (controls) arrayOf("sound" to reported.wire()) else emptyArray()
         val image = if (picture == null) emptyArray() else arrayOf("camera" to picture.first, "image" to picture.second)
-        return arrayOf("signature" to signature, "mic" to state, "permit" to permit, "source" to source, *fields, *image)
+        val supply = if (power == null) emptyArray() else arrayOf("power" to power)
+        return arrayOf("signature" to signature, "mic" to state, "permit" to permit, "source" to source,
+            *fields, *image, *supply)
     }
 
     fun capture(pcm: ShortArray, at: Long): ByteArray? {
@@ -289,15 +292,17 @@ internal class LiveAudio(val input: Input?, private val output: Output) {
         if (SystemClock.elapsedRealtime() - issued < LEASE_MS) receiveReport(SoundReport.read(value, current))
     }
 
-    fun accept(msg: JSONObject, owner: String, session: String, n: String, sent: Long, video: VideoReceiver? = null) {
+    fun accept(msg: JSONObject, owner: String, session: String, n: String, sent: Long,
+               video: VideoReceiver? = null, power: Boolean = false) {
         val next = checkedNonce(msg.getString("permit"))
         val state = msg.getString("mic")
         val source = msg.getString("source")
         require(state in micStates && (source.isEmpty() || (requested.isNotEmpty() && state in liveStates)))
         val extra = if (controls) arrayOf(sentRequest.wire(), msg.getString("sound")) else emptyArray()
         val videoProof = video?.signed(msg) ?: emptyArray()
+        val battery = if (power) arrayOf(msg.getString("power")) else emptyArray()
         Identity.verify(owner, msg.getString("signature"), "reply", session, n, requested, state, next, source,
-            *extra, *videoProof)
+            *extra, *videoProof, *battery)
         video?.accept(msg, session, n, sent)
         permit = next
         remote = state

@@ -383,13 +383,24 @@ class StandbyServiceTest {
         next.login()
         controller.destroy()
         assertTrue(next.closed)
+        assertFalse(next.sent.any { it.getString("type") == "stop" })
+        assertNull(service.link)
         assertFalse(ShadowPowerManager.getLatestWakeLock().isHeld)
+        // Android may recreate the process after a reboot. Saved pairing
+        // must never be treated as an instruction to reopen a sensor.
+        val restarted = Robolectric.buildService(StandbyService::class.java).create()
+        for (command in listOf(null, Intent(StandbyService.START))) {
+            assertEquals(Service.START_NOT_STICKY, restarted.get().onStartCommand(command, 0, 3))
+            assertNull(restarted.get().link)
+        }
+        restarted.destroy()
     }
 
     private class Alarm : AlarmOutput {
         var pulses = 0
         var playing = false
-        override fun check(options: AlarmOptions) = "Alarm volume 4/7"
+        var checkResult = "Alarm volume 4/7"
+        override fun check(options: AlarmOptions) = checkResult
         override fun play(options: AlarmOptions): String {
             pulses++
             playing = true
@@ -493,6 +504,10 @@ class StandbyServiceTest {
         assertTrue(link.reconnects > 1)
         sockets.last().subscribe()
         assertTrue(link.watch.recovered)
+        assertEquals(1, link.report.alarms)
+        assertEquals(1, link.report.recovered)
+        assertEquals(25500L, link.report.lastRecovery)
+        assertEquals(0, link.report.missed)
         assertFalse(link.watch.acknowledged)
         sockets.last().drop()
         main.idleFor(Duration.ofSeconds(15))
@@ -502,6 +517,36 @@ class StandbyServiceTest {
         link.stop()
         assertFalse(alarm.playing)
         assertNull(service.link)
+        assertTrue(service.sessionReport.contains("Loss alarms attempted · 2"))
+        assertFalse(service.sessionReport.contains(config.host))
+        controller.destroy()
+    }
+
+    @Test fun bedtimeAndVolumeChangesRemainVisibleAndRecoveryIsOptIn() {
+        val controller = Robolectric.buildService(StandbyService::class.java).create()
+        val service = controller.get()
+        val alarm = Alarm()
+        val link = subscriberService(service, alarm)
+        service.configure(AlarmOptions(recovery = true))
+        assertTrue(link.armAlarm())
+        val clock = shadowOf(Looper.getMainLooper())
+        shadowOf(service.getSystemService(PowerManager::class.java)!!).setIsInteractive(false)
+        alarm.checkResult = "DND · Total silence"
+        sockets.last().drop()
+        clock.idleFor(Duration.ofSeconds(5))
+        assertEquals(alarm.checkResult, service.settings)
+        alarm.checkResult = "Alarm volume is muted"
+        clock.idleFor(Duration.ofSeconds(10))
+        assertEquals(alarm.checkResult, service.settings)
+        assertTrue(link.report.settingsChanges >= 2)
+        assertEquals(1, alarm.pulses)
+        service.acknowledge()
+        sockets.last().subscribe()
+        assertTrue(link.watch.recovered)
+        assertEquals(2, alarm.pulses)
+        clock.idleFor(Duration.ofSeconds(2))
+        assertEquals(2, alarm.pulses)
+        link.stop()
         controller.destroy()
     }
 

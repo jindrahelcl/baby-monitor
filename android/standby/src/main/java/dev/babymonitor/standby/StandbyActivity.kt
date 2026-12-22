@@ -180,7 +180,7 @@ class StandbyActivity : Activity() {
             setCompoundDrawablesRelative(icon, null, null, null)
             compoundDrawablePadding = dp(12)
         }
-        text("v0.7   ·   Video and two subscribers", 14)
+        text("v0.8   ·   Baby Monitor", 14)
         val message = note.ifEmpty { if (scan == null) service?.result.orEmpty() else "" }
         if (message.isNotEmpty()) text(message, 16, warm, 20)
         if (service?.starting == true) {
@@ -233,6 +233,7 @@ class StandbyActivity : Activity() {
                 note = ""
                 render()
             } else if (!monitor) action("Scan another invitation", false) { scanCode() }
+            if (!monitor) reportButton()
             return
         }
         text(live.status, 22, Color.WHITE, 18).apply {
@@ -252,6 +253,8 @@ class StandbyActivity : Activity() {
             refreshMeter.run()
         }
         if (!monitor && live.watch.ringing) showAlarm(live)
+        if (!monitor && live.powerLabel.isNotEmpty())
+            text(live.powerLabel, 15, if (live.power?.low == true) warm else grey)
         if (monitor && live.videoStatus.isNotEmpty()) text(live.videoStatus, 16, mint)
         if (!monitor && live.watching) {
             pane?.let { body.addView(it, LinearLayout.LayoutParams(-1, dp(318)).also { p -> p.topMargin = dp(12) }) }
@@ -339,6 +342,16 @@ class StandbyActivity : Activity() {
         action(if (audio.input != null) "Stop monitor" else if (monitor) "Stop standby" else "Disconnect", false) { live.stop() }
         text("Verified while screen off · ${service?.screenOffProofs ?: 0}", 14)
         text("Reconnect attempts · ${live.reconnects}", 14)
+        if (!monitor) reportButton()
+    }
+
+    private fun reportButton() {
+        val host = service ?: return
+        if (host.sessionReport.isEmpty()) return
+        action("Session report", false) {
+            AlertDialog.Builder(this).setTitle("Session report")
+                .setMessage(host.sessionReport).setPositiveButton("Close", null).show()
+        }
     }
 
     private fun detachViewer() {
@@ -513,6 +526,7 @@ class StandbyActivity : Activity() {
                     else -> "Vibration"
                 }
                 text("Check Bedtime and Do Not Disturb exceptions. Test while locked before arming.", 14)
+                if (current.power != null && options.power) text("Arming includes unplugged and low battery alerts.", 14)
                 action("Arm loss alarm · " + options.delay + " s") {
                     note = ""
                     if (!current.armAlarm()) {
@@ -545,12 +559,19 @@ class StandbyActivity : Activity() {
         }
         val delay = selector(delays.map { "Alarm after " + it + " seconds" }, delays.indexOf(options.delay))
         val signal = selector(listOf("Sound and vibration", "Sound only", "Vibration only"), mode)
+        fun option(title: String, enabled: Boolean) = CheckBox(this).apply {
+            text = title
+            isChecked = enabled
+            choices.addView(this)
+        }
+        val battery = option("Monitor unplugged or battery at 20%", options.power)
+        val recovered = option("One short cue after alarm recovery", options.recovery)
         AlertDialog.Builder(this).setTitle("Loss alarm for this session")
-            .setView(choices)
+            .setView(ScrollView(this).apply { addView(choices) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Apply") { _, _ ->
                 if (link === current) host.configure(AlarmOptions(delays[delay.selectedItemPosition],
-                    signal.selectedItemPosition != 2, signal.selectedItemPosition != 1))
+                    signal.selectedItemPosition != 2, signal.selectedItemPosition != 1, battery.isChecked, recovered.isChecked))
             }.show()
     }
 

@@ -16,6 +16,7 @@ internal class MonitorPeer(val slot: Int, val audio: LiveAudio) {
     val recent = java.util.ArrayDeque<String>()
     val camera = VideoSender()
     var video = false
+    var power = false
     var requestedVideo = false
     var proofAt = 0L
 
@@ -24,6 +25,7 @@ internal class MonitorPeer(val slot: Int, val audio: LiveAudio) {
         proofAt = 0
         answered = ""
         video = false
+        power = false
         requestedVideo = false
         audio.reset()
         camera.reset()

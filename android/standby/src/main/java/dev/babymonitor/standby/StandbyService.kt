@@ -55,6 +55,14 @@ class StandbyService : Service() {
     internal var observer: (() -> Unit)? = null
     internal var link: Link? = null
         private set
+    private var finishedReport = ""
+    internal val sessionReport: String
+        get() {
+            val current = link ?: return finishedReport
+            if (current.config.role != SUB || !current.report.started) return ""
+            return current.report.summary(SystemClock.elapsedRealtime(), current.reconnects,
+                screenOffProofs, current.audio.alertCount)
+        }
     internal var result = ""
         private set
     internal var screenOffProofs = 0
@@ -99,6 +107,7 @@ class StandbyService : Service() {
         require(!camera || microphone)
         if (link != null || starting) return
         discardRetry()
+        finishedReport = ""
         output = if (config.role == SUB) alarmOutput ?: AlarmPulse(this) else null
         settings = ""
         alarmProblem = ""
@@ -111,6 +120,7 @@ class StandbyService : Service() {
             proof = { if (!power.isInteractive) screenOffProofs++ },
             input = if (microphone) LocalMic(this) else null,
             camera = if (camera) CameraFeed(this) else null,
+            supply = if (microphone) BatteryReader(this)::snapshot else null,
             unusedSetup = { scan ->
                 retry = Retry(scan.config, microphone, camera, until) {
                     start(scan.config, scan.ticket, id, transport, microphone, until = until, camera = camera)
@@ -204,6 +214,7 @@ class StandbyService : Service() {
         current.sampleAlarm(now)
         if (now >= nextCheck) {
             settings = player.check(watch.options)
+            current.report.settings(settings)
             nextCheck = now + 5000
         }
         if (watch.ringing) {
@@ -215,6 +226,7 @@ class StandbyService : Service() {
             }
             if (now >= nextPulse) {
                 alarmProblem = player.play(watch.options)
+                if (!watch.testing) current.report.pulse(alarmProblem, loss = true)
                 main.removeCallbacks(endPulse)
                 main.postDelayed(endPulse, 1100)
                 nextPulse = now + 3500
@@ -224,14 +236,18 @@ class StandbyService : Service() {
             main.removeCallbacks(endPulse)
             player.stop()
         }
-        // Sound alerts are a single pulse per event. A loss alarm always has priority.
-        if (current.audio.alertCount != lastSoundAlert) {
-            lastSoundAlert = current.audio.alertCount
-            if (current.audio.mode == SoundMode.NOTIFY && !watch.ringing && !watch.testing) {
-                alarmProblem = player.play(watch.options)
-                main.removeCallbacks(endPulse)
-                main.postDelayed(endPulse, 1100)
-            }
+        // Coalesce simultaneous cues. Only a loss alarm repeats and it
+        // must never be displaced by a power change or a sound event.
+        val sound = current.audio.alertCount != lastSoundAlert && current.audio.mode == SoundMode.NOTIFY
+        lastSoundAlert = current.audio.alertCount
+        val power = current.report.takePower() && watch.options.power
+        val recovery = current.report.takeRecovery() && watch.options.recovery
+        if (!watch.ringing && !watch.testing && (sound || power || recovery)) {
+            if (power) alarmHistory = if (current.power?.low == true) "Monitor battery low" else "Monitor unplugged"
+            alarmProblem = if (sound || power) player.play(watch.options) else player.recovered(watch.options)
+            current.report.pulse(alarmProblem, loss = false)
+            main.removeCallbacks(endPulse)
+            main.postDelayed(endPulse, 1100)
         }
         val state = listOf(watch.summary(), alarmProblem, settings, alarmHistory).joinToString()
         if (previousAlarm == state) return false
@@ -341,7 +357,7 @@ class StandbyService : Service() {
         val checks = if (alarm.isNotEmpty()) settings else ""
         val viewers = if (current.config.role == MONITOR) current.subscribers.filter { it.connected }
             .joinToString(" · ") { "Subscriber ${it.slot + 1} · ${it.summary}" } else ""
-        return listOf(alarm, alarmProblem, current.audioStatus, current.videoStatus, viewers, current.status, checks)
+        return listOf(alarm, alarmProblem, current.audioStatus, current.videoStatus, current.powerLabel, viewers, current.status, checks)
             .filter { it.isNotEmpty() }.joinToString(" · ")
     }
 
@@ -361,6 +377,7 @@ class StandbyService : Service() {
     }
 
     private fun finish(message: String) {
+        finishedReport = sessionReport
         result = message
         link = null
         release()
@@ -385,7 +402,8 @@ class StandbyService : Service() {
         observer = null
         pending = null
         discardRetry()
-        link?.stop()
+        link?.interrupted()
+        link = null
         release()
         super.onDestroy()
     }

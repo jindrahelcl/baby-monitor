@@ -300,7 +300,9 @@ class PairingTest {
             override fun quality(low: Boolean) {}
             override fun stop() { frame = null }
         }
-        val owner = Link(setup.config, ticket, monitor, store, {}, {}, loopback, input = mic, camera = camera)
+        var supply = "75,1"
+        val owner = Link(setup.config, ticket, monitor, store, {}, {}, loopback, input = mic, camera = camera,
+            supply = { supply })
         owner.start()
         until { owner.ready }
         assertTrue(owner.multi)
@@ -340,6 +342,9 @@ class PairingTest {
             link
         }
         val (listener, watcher) = viewers
+        assertTrue(viewers.all { it.power == MonitorPower(75, true) })
+        assertTrue(listener.armAlarm())
+        supply = "73,0"
         assertEquals(listener.localKey, store.trusted)
         assertTrue(owner.subscribers.size == 2 && owner.subscribers.all { it.connected && it.approved })
         owner.capture(tone(), SystemClock.elapsedRealtime())
@@ -395,6 +400,9 @@ class PairingTest {
         until { owner.subscribers.all { "Video" in it.summary } }
         stream(true, true, count = 4)
         assertEquals(1, camera.opens)
+        assertTrue(viewers.all { it.power == MonitorPower(73, false) })
+        assertTrue(listener.report.takePower())
+        assertFalse(watcher.report.takePower())
         assertTrue(visible.all { it })
         watcher.toggleVideo()
         assertFalse(visible[1])
