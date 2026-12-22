@@ -21,6 +21,8 @@ The installer builds and tests a virtual environment as your login user. It then
 
 ## Install or update the browser subscriber
 
+On an existing installation, run `git pull --ff-only` first. Preview the update with `make -n deploy HOST=monitor.example.com` and remove `-n` to apply it. This restarts standby and replaces the nginx site from the template. Use `make server`, `make web` or `make nginx HOST=monitor.example.com` to update just one part.
+
 Copy the public assets from the repository root. Repeat this step on updates. Keep the checkout and all private state outside the web root.
 
 ```sh
@@ -67,7 +69,7 @@ Only the monitor can approve or revoke the subscriber. If the monitor is lost or
 
 ## Pair a browser without a webcam
 
-Open the site in the browser. Tap **Pair a subscriber** on the active monitor. While the QR code is visible, run this once in a private Pi terminal.
+Open the site in the browser. Tap **Pair a subscriber** on the active monitor. While the QR code is visible, run `make invite` from the checkout or run this command once in a private Pi terminal.
 
 ```sh
 sudo -u baby-monitor timeout 2 head -n1 /var/lib/baby-monitor/invitation
