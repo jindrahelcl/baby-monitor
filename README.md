@@ -2,9 +2,17 @@
 
 A personal Android baby monitor with a browser subscriber and self-hosted Raspberry Pi backend. See the [development plan](docs/development-plan.md) for milestones and privacy requirements.
 
-## Sound detection test · v0.6
+## Video and two subscribers · v0.7
 
-Start the microphone locally on one Android phone. Connect one receiver, either a browser or another Android phone. Choose a mode there. The loss alarm works independently of the listening mode.
+Start the monitor locally on an Android phone. Up to two approved devices can connect at once. Each can listen, watch, receive alerts or stay in standby. Detector settings are shared. Each receiver controls its own loss alarm.
+
+| Local start | Microphone | Camera |
+| --- | --- | --- |
+| **Start standby** | Off | Off |
+| **Start monitor** | On | Off |
+| **Start with video** | On | Opens on request and closes when the last viewer stops |
+
+Choose an audio mode on each receiver. **Watch** on Android and **Watch video** in the browser work independently of these modes.
 
 | Mode | What happens |
 | --- | --- |
@@ -13,19 +21,25 @@ Start the microphone locally on one Android phone. Connect one receiver, either 
 | **Listen on sound** | Hear up to five seconds leading up to a trigger, followed by the sound and its quiet tail. Playback can run about five seconds behind live audio. |
 | No mode selected | Check connection and microphone health. No room audio is sent. |
 
-Any sustained sound can trigger the detector. It cannot identify crying. Video is still pending. **This is a test build. Do not rely on it to supervise a child.**
+Any sustained sound can trigger the detector. It cannot identify crying. **This is a test build. Do not rely on it to supervise a child.**
 
-### Update from v0.3 through v0.5
+### Update an existing installation
 
-Stop the current session. If you have the private test ZIP, copy it to your Pi login’s home directory and run this as your regular user.
+Stop monitoring. From the Pi checkout, run the following command as the regular login user. The update reuses the site name from the installed nginx configuration and installs the current site template. See [deployment instructions](deploy/README.md) for a customized site.
 
 ```sh
-python3 ~/BabyMonitor-0.6.zip
+git pull --ff-only && sudo make update
 ```
 
-The updater installs the relay and browser from a temporary copy. It leaves the original checkout untouched. If you already have the v0.6 source, you can instead run `sudo make server web` in that checkout. Installing from an older checkout would downgrade the Pi.
+Install the v0.7 APK over the existing app on each phone and refresh the browser. The Pi adds a second subscriber slot automatically. Existing pairings stay in place.
 
-Install the included APK over the existing Android app and refresh the paired browser. Check both say v0.6. You can skip intermediate versions. The update keeps the existing pairing and needs no new invitation, database migration or nginx change.
+### Check the camera and both receivers
+
+1. On the monitor, tap **Start with video**. Connect the paired browser. Check the camera stays off until you click **Watch video**, including with the monitor locked.
+2. Try zoom and drag to pan. Check fullscreen and picture-in-picture where available. Hide the tab without picture-in-picture and check the camera closes. Check that listening can continue.
+3. On the monitor, choose **Pair another subscriber**. Scan the new code on the second receiver and compare the four groups before approving. You can also use two separate browser profiles with their own invitations.
+4. Choose **Listen** on one receiver and watch silently on the other. Change the sound threshold and verify both show the new value. Watch on both, stop video on one and then disconnect it. Check the other still has a fresh picture.
+5. Stop the last video request and check the camera closes. Verify **Stop monitor** ends both connections. Test **Revoke subscriber** only on a device you plan to pair again.
 
 ### Quick test with one install
 
@@ -47,7 +61,7 @@ Use **Start standby** to check the connection and loss alarm without opening the
 - **Android receiver.** After connecting, check alarm volume, notification permission and Do Not Disturb exceptions. Choose sound, vibration or both in **Change settings**. Tap **Test alarm in 5 seconds** and lock the phone. Check that you actually hear or feel the test, then tap **Arm loss alarm**. Try a real interruption across Bedtime activation. The notification offers **Silence** during an alarm. The app cannot guarantee delivery or override system settings.
 - **Browser receiver.** A suspended page, sleeping device, muted tab or blocked audio can prevent alerts. Confirm you hear the test. Closing or refreshing the tab ends the alarm.
 
-The devices use the existing HTTPS site. Audio passes through the Pi in encrypted blocks only while requested. This version makes no recordings. Opening **Sound settings** requests level readings. The Pi can see those readings, settings and event timing. Closing the panel stops the readings.
+The devices use the existing HTTPS site. Audio and video pass through the Pi in encrypted blocks only while requested. This version makes no recordings. Opening **Sound settings** requests level readings. The Pi can see those readings, settings and event timing. Closing the panel stops the readings.
 
 ### First enrollment and pairing
 
@@ -62,7 +76,7 @@ Upgrading from Monitor Standby v0.2? The new app installs separately. Follow the
 
 While active, the app holds a partial wake lock and shows a silent notification with a Stop action. Stopping, a process kill or a reboot requires a new local start and a manual connection. See the [audio test](#quick-test-with-one-install) to try the microphone after pairing.
 
-To change subscribers, choose **Revoke subscriber** on the monitor before pairing another device. This keeps the monitor enrolled. Clearing browser data or choosing **Forget this browser** removes the local key only. Keep invitations, fingerprints and hostnames private.
+Choose **Pair another subscriber** to add a second device. To remove a subscriber, check its number and fingerprint and choose the matching **Revoke subscriber** button. The other pairing stays active. Clearing browser data or choosing **Forget this browser** removes the local key only. Keep invitations, fingerprints and hostnames private.
 
 ## M0 · Monitor Check
 
@@ -98,7 +112,7 @@ cd android
 
 On Windows use `gradlew.bat`. The APKs are in `android/standby/build/outputs/apk/debug/` and `android/diagnostics/build/outputs/apk/debug/`. Gradle and the simulated Android tests download dependencies on first use. Production signing credentials are unnecessary for this build.
 
-For the optional Android-to-Python integration test on Linux, run these commands from the repository root. The test starts an isolated HTTPS server on loopback with temporary keys. It exercises pairing, on-demand audio, sound events, remote settings, microphone status, handoff, confirmed stop and revocation without an external server.
+For the optional Android-to-Python integration test on Linux, run these commands from the repository root. The test starts an isolated HTTPS server on loopback with temporary keys. It exercises pairing, on-demand audio, sound events, remote settings, microphone status, handoff, confirmed stop and revocation. A second test pairs two receivers, delivers a synthetic JPEG and checks independent video and audio through the relay.
 
 ```sh
 python3 -m venv .venv
@@ -111,7 +125,9 @@ cd android
 
 For a quick check with Node.js 24, run `node server/tests/alarm.mjs` and `node server/tests/sound.mjs` from the repository root. The tests simulate twelve hours of interruptions and twelve hours of automatic listening with long quiet periods. They also check settings and repeated alerts.
 
-For the optional browser test on Linux, install nginx and use the Python environment above. The test starts a separate nginx on loopback with a temporary certificate. It drives Chromium through terminal pairing, simulated webcam scanning, stop, rejoin, delayed replies, a relay restart, revocation, alarm acknowledgement, recovery, alert deduplication, sound settings and Web Audio playback of a synthetic signal. Set `NGINX_BIN` or `BROWSER_BIN` to override the test executables.
+Run `node server/tests/video.mjs` for video reassembly, decoder backpressure and expiry, and `node server/tests/playback.mjs` for audio timing.
+
+For the optional browser test on Linux, install nginx and use the Python environment above. The test starts a separate nginx on loopback with a temporary certificate. It drives Chromium through terminal pairing, simulated webcam scanning, stop, rejoin, delayed replies, a relay restart, revocation, alarm acknowledgement, recovery, alert deduplication, sound settings and Web Audio playback of a synthetic signal. It also checks encrypted video, zoom, fullscreen and picture-in-picture where available, a camera failure and two concurrent subscribers. Set `NGINX_BIN` or `BROWSER_BIN` to override the test executables.
 
 ```sh
 .venv/bin/python -m pip install playwright
