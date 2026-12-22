@@ -170,3 +170,39 @@ dd { font-size: 1.45rem; margin: 4px 0 0; font-variant-numeric: tabular-nums }
   .modes button { font-size: .86rem }
   #applied { display: block; margin: 2px 0 0 15px }
 }
+#watch { min-height: 44px; margin-top: 12px; padding: 8px }
+#watch[aria-pressed=true], #viewer button[aria-pressed=true] { border-color: var(--mint); color: var(--mint) }
+#camera-warning, #view-tip { color: var(--warm); font-size: .9rem; margin-top: 8px }
+#viewer {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto auto;
+  padding: clamp(12px, 2vw, 22px);
+  gap: 12px;
+  background: #0a161c;
+}
+.frame { display: grid; place-items: center; min-height: 0; min-width: 0; overflow: hidden }
+#camera-view { width: 100%; height: 100%; min-height: 0; object-fit: contain; user-select: none }
+#camera-view.zoomed { cursor: grab; touch-action: none }
+#camera-view.zoomed:active { cursor: grabbing }
+#camera-view:focus-visible { outline: 2px solid var(--mint); outline-offset: -2px }
+.view-bar { display: flex; align-items: center; gap: 8px }
+#camera-status { color: var(--subtle); font-size: .94rem }
+#viewer[data-state=live] #camera-status { color: var(--mint) }
+#viewer[data-state=live] #camera-status::before {
+  content: ""; display: inline-block; vertical-align: 2px; margin-right: 8px;
+  width: 8px; height: 8px; border-radius: 50%; background: currentColor;
+}
+#viewer[data-state=warning] #camera-status { color: var(--warm) }
+#viewer button { width: auto; margin: 0; min-height: 42px; min-width: 42px; padding: 8px; border-radius: 12px }
+#viewer button:disabled { opacity: .44; cursor: default; background: transparent }
+#viewer #stop-video { margin-left: auto; font-size: .9rem; padding-inline: 12px; flex-shrink: 0 }
+#zoom-level { min-width: 3ch; text-align: center; font-variant-numeric: tabular-nums }
+#viewer #zoom-in { margin-right: auto }
+#view-tip { margin: 0; text-align: center }
+@media (max-width: 780px) {
+  body:has(#metrics:not([hidden])) .picture:has(#viewer:not([hidden])) { display: block; height: clamp(280px, 50svh, 475px) }
+  #viewer { gap: 8px }
+  .view-bar { gap: 5px }
+}

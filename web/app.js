@@ -1,5 +1,6 @@
 import { invitation, Link, preferences, warningMs } from "./standby.js";
 import { scan } from "./scanner.js";
+import { hideVideo, showFrame, videoPanel } from "./viewer.js";
 
 const el = id => document.getElementById(id);
 const lens = document.querySelector(".lens");
@@ -15,6 +16,7 @@ function notice(message = "") {
 }
 
 function view(panel, status, title, detail, cancel = "") {
+  if (panel !== "metrics") hideVideo();
   for (const section of document.querySelectorAll("section")) section.hidden = section.id !== panel;
   document.body.dataset.panel = panel;
   document.body.classList.remove("sound-warning");
@@ -34,10 +36,10 @@ function home(message) {
   stopCamera = null;
   if (saved) {
     view("returning", "Disconnected", "Browser paired",
-      "Tap Start monitor on the phone, then connect here. You choose when to listen.");
+      "Start the monitor on the phone, then connect here. You choose when to listen or watch.");
   } else {
     view("pair", "Not paired", "Pair this browser",
-      "On the phone, tap Start monitor, then Pair a subscriber. Leave the QR code on screen.");
+      "On the phone, tap Start monitor or Start with video, then Pair a subscriber. Leave the QR code on screen.");
   }
   notice(message);
 }
@@ -89,7 +91,10 @@ function connect(device, ticket = "") {
     el("gap").textContent = (ms / 1000).toFixed(1) + " s";
   }
   function update(state, value) {
-    if (current !== generation) return;
+    if (current !== generation) {
+      if (state === "frame") value?.close();
+      return;
+    }
     if (state === "waiting") {
       view("comparison", "Pairing", "Compare both screens",
         "Check all four groups on the phone. If they match, tap Codes match · Approve. Otherwise tap Reject.", "Cancel");
@@ -115,6 +120,7 @@ function connect(device, ticket = "") {
     } else if (state === "alarmError") {
       notice("Couldn’t start the alarm. Check this tab’s sound settings.");
     } else if (state === "unconfirmed") {
+      hideVideo();
       el("tuning").open = false;
       document.body.dataset.panel = "interrupted";
       el("audio").hidden = true;
@@ -124,6 +130,13 @@ function connect(device, ticket = "") {
       el("rtt").textContent = "—";
     } else if (state === "playbackError") {
       notice("Couldn’t open audio. Check this tab’s sound settings and try Listen again.");
+    } else if (state === "videoError") {
+      notice("Couldn’t open video. Check this browser and try again.");
+    } else if (state === "frame") {
+      if (!value || document.body.dataset.panel === "metrics" && canWatch()) showFrame(value);
+      else value?.close();
+    } else if (state === "video") {
+      if (document.body.dataset.panel === "metrics") videoPanel(value, !el("audio").hidden);
     } else if (state === "audio") {
       if (document.body.dataset.panel !== "metrics") return;
       el("audio").hidden = !value;
@@ -145,6 +158,7 @@ function connect(device, ticket = "") {
       el("level").hidden = !value.sound.expecting || warning;
       el("level").value = Math.max(0, 60 + 20 * Math.log10(Math.max(.001, level)));
     } else if (state === "retrying") {
+      hideVideo();
       el("tuning").open = false;
       el("audio").hidden = true;
       document.body.dataset.panel = "retrying";
@@ -158,6 +172,7 @@ function connect(device, ticket = "") {
       recordGap(value);
       el("age").textContent = value < 1000 ? "Just now" : Math.floor(value / 1000) + " s ago";
       if (value >= warningMs && document.body.dataset.panel === "metrics") {
+        hideVideo();
         el("audio").hidden = true;
         el("tuning").open = false;
         document.body.dataset.panel = "stale";
@@ -221,7 +236,7 @@ el("invitation").onkeydown = event => {
 el("scan").onclick = () => {
   view("camera", "Scanning", "Scan the QR code",
     "Hold the phone up to your webcam. Fit the entire QR code inside the square. Frames stay in this tab.", "Cancel");
-  stopCamera = scan(document.querySelector("video"), pair, home);
+  stopCamera = scan(lens.querySelector("video"), pair, home);
 };
 el("arm").onclick = async () => {
   notice();
@@ -306,13 +321,21 @@ el("forget").onclick = async () => {
   }
 };
 el("cancel").onclick = () => link ? link.close() : home();
+el("watch").onclick = () => link?.watch();
+el("stop-video").onclick = () => link?.stopWatching();
+const canWatch = () => !document.hidden || document.pictureInPictureElement === el("floating-view");
+el("floating-view").addEventListener("leavepictureinpicture", () => {
+  if (document.hidden) link?.stopWatching();
+});
 document.addEventListener("visibilitychange", () => {
+  if (!canWatch()) link?.stopWatching();
   if (document.hidden) el("tuning").open = false;
   if (document.hidden && stopCamera) home("Scan cancelled when you left this tab.");
   if (!document.hidden) link?.tick();
 });
 window.addEventListener("pagehide", () => {
   generation++;
+  hideVideo();
   stopCamera?.();
   link?.close();
   link = null;

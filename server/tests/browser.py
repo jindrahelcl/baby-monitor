@@ -1,5 +1,6 @@
 """Optional Linux integration test. Isolate nginx, Chromium and a synthetic phone on loopback."""
 import asyncio
+import base64
 import hashlib
 import os
 from pathlib import Path
@@ -392,6 +393,177 @@ async def detection_check(page, start, owner, key):
     await phone.close()
 
 
+async def video_check(page, start, open_socket, owner, key):
+    # A real, synthetic JPEG large enough to exercise multi-chunk delivery.
+    jpeg = base64.b64decode(await page.evaluate("""() => {
+        const c = document.createElement('canvas');
+        c.width = 320; c.height = 240;
+        const ctx = c.getContext('2d');
+        ctx.fillStyle = 'red'; ctx.fillRect(0, 0, c.width, c.height);
+        ctx.fillStyle = 'blue';
+        for (let i = 0; i < 40; i++) ctx.fillRect(8*i, 0, 4, 104);
+        return c.toDataURL('image/jpeg', .91).split(',')[1];
+    }"""))
+    assert 2000 < len(jpeg) < 47984
+    run = nonce()
+    phone, session = await start("", run, audio=True, sound=True, video=True)
+    # Keep a second subscriber attached. It must not receive the first's
+    # video, grants, or sound even though both negotiated the same formats.
+    await send(phone, "invite")
+    ticket = (await read(phone, "invite"))["ticket"]
+    other, guest = Phone(), await open_socket()
+    challenge = await read(guest, "challenge")
+    await send(guest, "auth", **other.auth("subscriber", challenge["nonce"], ticket),
+               audio="ima1", sound="gate1", video="jpg1")
+    await read(guest, "waiting")
+    assert (await read(phone, "candidate"))["slot"] == "1"
+    await send(phone, "approve", key=other.key)
+    assert (await read(phone, "joined"))["slot"] == "1"
+    assert (await read(guest, "joined"))["video"] == "jpg1"
+    await page.click("#connect")
+    joined = await read(phone, "joined")
+    assert joined["key"] == key and joined["slot"] == "0" and joined["video"] == "jpg1"
+    permit = ""
+    report = "-35,400,10,0,0,0,-96"
+
+    def cipher(sender, receiver, n, format_name):
+        peer = serialization.load_der_public_key(decode(receiver))
+        secret = sender.private.exchange(ec.ECDH(), peer)
+        info = "|".join(("BM1", format_name, session, receiver, sender.key)).encode()
+        return AESGCM(HKDF(hashes.SHA256(), 32, decode(n), info).derive(secret))
+
+    async def exchange(camera="idle", listening=False, retry=True):
+        nonlocal permit
+        probe = await read(phone, "probe", timeout=5)
+        n, listen, choice, watch = (probe[k] for k in ("nonce", "listen", "sound", "watch"))
+        assert probe["slot"] == "0" and probe["permit"] == permit
+        # A periodic probe may already be in flight when the user clicks.
+        matches = bool(watch) == (camera != "idle") and bool(listen) == listening
+        assert matches or retry and permit
+        assert choice == ("live,0" if listen else "idle,0")
+        state = camera if matches else ("ok" if watch else "idle")
+        verify(key, probe["signature"], "probe", session, n, permit, listen, choice, watch)
+        audio, video = Phone(), Phone()
+        source = audio.key if listen else ""
+        image = video.key if state in ("ok", "starting") else ""
+        if listen and watch:
+            assert listen != watch
+        permit = nonce()
+        await send(phone, "reply", slot="0", nonce=n, permit=permit, mic="ok", source=source,
+                   sound=report, camera=state, image=image,
+                   signature=owner.sign("reply", session, n, listen, "ok", permit, source,
+                                        choice, report, watch, state, image))
+        if not matches:
+            return await exchange(camera, listening, retry=False)
+        if listen:
+            header = struct.pack(">II", 1, 0)
+            samples = struct.pack("<hBB", 1024, 0, 0) + bytes(320)
+            aes = cipher(audio, listen, n, "ima1")
+            await phone.send(b"\x00" + header + aes.encrypt(bytes(8) + header[:4], samples, header))
+        return n, cipher(video, watch, n, "jpg1") if image else None
+
+    async def frame(aes, count=1, payload=jpeg):
+        header = struct.pack(">II", count, 0)
+        encrypted = aes.encrypt(bytes(8) + header[:4], payload, header)
+        total = (len(encrypted) + 1999) // 2000
+        for i in range(total):
+            prefix = bytes([0, 0x56, i, total])
+            await phone.send(prefix + header + encrypted[2000*i:2000*(i+1)])
+
+    async def red():
+        return await page.locator("#camera-view").evaluate(
+            "c => c.getContext('2d').getImageData(160, 120, 1, 1).data[0]")
+
+    status = page.locator("#camera-status")
+
+    async def controls():
+        await expect(status).to_have_text("Live video")
+        assert await red() > 225
+        await page.click("#zoom-in")
+        await expect(page.locator("#zoom-level")).to_have_text("1.5×")
+        await page.locator("#camera-view").press("ArrowLeft")
+        if await page.locator("#fullscreen").is_visible():
+            await page.click("#fullscreen")
+            await expect(page.locator("#fullscreen")).to_have_attribute("aria-pressed", "true")
+            await page.click("#fullscreen")
+            await expect(page.locator("#fullscreen")).to_have_attribute("aria-pressed", "false")
+        if await page.locator("#pip").is_visible():
+            await page.click("#pip")
+            await expect(page.locator("#pip")).to_have_attribute("aria-pressed", "true")
+
+    await exchange()
+    await expect(page.locator("#viewer")).to_be_hidden()
+    await page.click("#watch")
+    _, video = await exchange("starting")
+    await frame(video)
+    checking = asyncio.create_task(controls())
+    while not checking.done():
+        _, video = await exchange("ok")
+        if not checking.done():
+            await frame(video)
+    await checking
+    # Keep renewing with a healthy camera but withhold frames. Never leave a
+    # frozen picture on screen or misreport a healthy control link as lost.
+    await expect(status).to_have_text("No fresh video")
+    assert await red() < 30
+    assert await page.evaluate("!document.pictureInPictureElement && !document.querySelector('#floating-view').srcObject")
+    await expect(page.locator("#status")).to_have_text("Connected")
+    # 11 bytes of header, 321 bytes of plaintext, 16 bytes of tag. This is
+    # exactly one audio packet's length; the first byte must disambiguate.
+    _, video = await exchange("ok")
+    await frame(video, payload=bytes(321))
+    await expect(status).to_have_text("Cannot display video")
+    await frame(video, 2)
+    await expect(status).to_have_text("Live video")
+    await page.click("#arm")
+    await expect(page.locator("#alarm-state")).to_have_text("Alarm armed")
+    await page.evaluate("window.played.length = 0")
+    await page.click("#listen")
+    _, video = await exchange("ok", listening=True)
+    await frame(video)
+    await wait_for_audio(page, "played", 1)
+    await expect(status).to_have_text("Live video")
+    await exchange("error", listening=True)
+    await expect(status).to_have_text("Camera unavailable")
+    assert await red() < 30
+    await expect(page.locator("#alarm-state")).to_contain_text("Alarm armed")
+    await page.click("#stop-video")
+    await exchange(listening=True)
+    await expect(page.locator("#viewer")).to_be_hidden()
+    await page.click("#watch")
+    _, video = await exchange("ok", listening=True)
+    await frame(video)
+    await expect(status).to_have_text("Live video")
+    await send(phone, "revoke", slot="1")
+    await read(phone, "revoked")
+    await read(guest, "revoked")  # No unexpected media queued for this viewer.
+    await guest.close()
+    # A transport handoff erases the picture immediately. Resume both modes
+    # only after the same monitor has proved continuity and issued a permit.
+    await phone.close()
+    await expect(page.locator("#status")).to_have_text("Reconnecting")
+    assert await red() < 30
+    phone, session = await start("", run, 1, audio=True, sound=True, video=True)
+    assert (await read(phone, "joined", timeout=10))["key"] == key
+    permit = ""
+    await exchange()
+    _, video = await exchange("ok", listening=True)
+    await frame(video)
+    await expect(status).to_have_text("Live video")
+    await page.evaluate("""() => {
+        Object.defineProperty(document, 'hidden', { value: true, configurable: true });
+        document.dispatchEvent(new Event('visibilitychange'));
+        delete document.hidden;
+        document.dispatchEvent(new Event('visibilitychange'));
+    }""")
+    last, _ = await exchange(listening=True)
+    await expect(page.locator("#viewer")).to_be_hidden()
+    assert await red() < 30
+    await send(phone, "stop", nonce=last, signature=owner.sign("close", "ended", session, last))
+    await expect(page.locator("#notice")).to_contain_text("Monitor stopped")
+    await phone.close()
+
+
 async def exercise(tmp, browser, restart_relay):
     owner = Phone()
     ticket = Registry(tmp / "devices.sqlite3").issue()
@@ -401,7 +573,7 @@ async def exercise(tmp, browser, restart_relay):
         return await connect(URL, ssl=context, proxy=None,
                              additional_headers={"X-Standby-Origin": "https://other.invalid"}, **kwargs)
 
-    async def start(ticket, run=None, sequence=0, audio=False, sound=False):
+    async def start(ticket, run=None, sequence=0, audio=False, sound=False, video=False):
         phone = await open_socket()
         challenge = await read(phone, "challenge")
         auth = (owner.monitor_auth(challenge, run, sequence, ticket) if run
@@ -410,6 +582,8 @@ async def exercise(tmp, browser, restart_relay):
             auth["audio"] = "ima1"
         if sound:
             auth["sound"] = "gate1"
+        if video:
+            auth.update(video="jpg1", multi="2")
         await send(phone, "auth", **auth)
         return phone, (await read(phone, "ready"))["session"]
 
@@ -575,6 +749,7 @@ async def exercise(tmp, browser, restart_relay):
     await playback_clock(page)
     await audio_check(page, start, owner, key)
     await detection_check(page, start, owner, key)
+    await video_check(page, start, open_socket, owner, key)
     phone, session = await start("", nonce())
     await page.click("#connect")
     await prove(page, phone, owner, session, key)
@@ -636,7 +811,7 @@ async def main():
             for process in processes:
                 process.terminate()
                 process.wait(timeout=10)
-    print("Browser standby, audio, sound detection and alarm tests passed")
+    print("Browser standby, audio, video, sound detection and alarm tests passed")
 
 
 if __name__ == "__main__":

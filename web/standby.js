@@ -2,6 +2,7 @@ import { encode, decode, message, requireValid } from "./wire.js";
 import { Listener, micStates } from "./audio.js";
 import { Sound } from "./sound.js";
 import { LossAlarm } from "./alarm.js";
+import { videoFormat, Watcher } from "./video.js";
 
 const algorithm = { name: "ECDSA", namedCurve: "P-256" };
 const signing = { name: "ECDSA", hash: "SHA-256" };
@@ -76,6 +77,7 @@ export class Link {
     this.update = update;
     this.retries = 0;
     this.listener = new Listener();
+    this.viewer = new Watcher(frame => this.update("frame", frame));
     this.sound = new Sound();
     this.alarm = new LossAlarm();
     this.open(ticket);
@@ -83,7 +85,7 @@ export class Link {
   }
 
   open(ticket) {
-    this.attempt = new Attempt(this.device, ticket, this.session, this.listener, this.sound, (state, value) => {
+    this.attempt = new Attempt(this.device, ticket, this.session, this.listener, this.sound, this.viewer, (state, value) => {
       if (state === "connected") {
         this.session = this.attempt.binding;
         if (this.lastReply) this.update("age", this.attempt.proof - this.lastReply);
@@ -99,6 +101,7 @@ export class Link {
     this.attempt = null;
     this.sound.meter = false;
     this.listener.clear();
+    this.viewer.clear();
     if (this.session && ["timeout", "lost", "away"].includes(reason)) {
       this.retryAt = Date.now() + this.backoff;
       this.backoff = Math.min(this.backoff * 2, 15000);
@@ -106,6 +109,7 @@ export class Link {
       return;
     }
     this.sound.stop();
+    this.viewer.stop();
     if (this.alarm.armed && reason !== "disconnected" && !confirmed) {
       this.terminal = true;
       this.listener.stop();
@@ -168,6 +172,24 @@ export class Link {
     this.refresh();
   }
 
+  async watch() {
+    if (this.closed || !this.attempt?.video || !this.attempt.proof || this.viewer.creating) return;
+    if (this.viewer.key) return this.stopWatching();
+    try {
+      await this.viewer.start();
+    } catch {
+      this.viewer.stop();
+      if (!this.closed) this.update("videoError");
+    }
+    this.refresh();
+  }
+
+  stopWatching() {
+    if (!this.viewer.key && !this.viewer.creating) return;
+    this.viewer.stop();
+    this.refresh();
+  }
+
   configure(meter, options) {
     if (!this.sound.enabled || this.closed) return;
     this.sound.meter = meter;
@@ -187,7 +209,10 @@ export class Link {
     if (this.lastReply) this.update("age", Math.max(0, now - this.lastReply));
     this.observeAlarm(now);
     if (this.terminal) return;
-    if (this.attempt?.mic) this.update("audio", this.sound.status(this.listener, this.attempt.mic));
+    if (this.attempt?.mic) {
+      this.update("audio", this.sound.status(this.listener, this.attempt.mic));
+      this.update("video", this.attempt.video ? this.viewer.status(now) : null);
+    }
     if (this.attempt) return this.attempt.tick(now);
     if (now < this.retryAt) return;
     this.update("retrying", ++this.retries);
@@ -202,12 +227,13 @@ export class Link {
 // Keep asynchronous Web Crypto operations in wire order. A closed attempt
 // cannot publish status or send messages after a later attempt starts.
 class Attempt {
-  constructor(device, ticket, expectedSession, listener, sound, update, finish) {
+  constructor(device, ticket, expectedSession, listener, sound, viewer, update, finish) {
     this.device = device;
     this.ticket = ticket;
     this.expectedSession = expectedSession;
     this.listener = listener;
     this.sound = sound;
+    this.viewer = viewer;
     this.permit = "";
     this.update = update;
     this.finish = finish;
@@ -223,6 +249,10 @@ class Attempt {
         if (this.closed) return;
         if (event.data instanceof ArrayBuffer) {
           requireValid(this.state === "joined" && this.audio);
+          if (this.video && new Uint8Array(event.data)[0] === 0x56) {
+            this.viewer.packet(event.data);
+            return;
+          }
           if (this.sound.expecting) return this.listener.play(event.data, received);
           return;
         }
@@ -257,6 +287,7 @@ class Attempt {
       this.ticket = "";
       this.state = ticket ? "pairing" : "returning";
       const auth = { role: "subscriber", key: this.device.key, ticket, audio: "ima1", sound: "gate1" };
+      if (typeof createImageBitmap === "function") auth.video = videoFormat;
       if (this.expectedSession) auth.resume = "1";
       return this.send("auth", auth, "subscriber", msg.nonce, ticket);
     }
@@ -274,6 +305,8 @@ class Attempt {
       this.session = msg.session;
       this.audio = msg.audio === "ima1";
       const controls = this.audio && msg.sound === "gate1";
+      this.video = controls && msg.video === videoFormat;
+      if (!this.video) this.viewer.stop();
       if (this.expectedSession && !controls && ["notify", "auto"].includes(this.sound.mode))
         return this.close("unavailable");
       if (!this.audio) this.listener.stop();
@@ -317,6 +350,14 @@ class Attempt {
       }
       fields.push(this.requested, msg.mic, msg.permit, msg.source);
       if (this.sound.enabled) fields.push(this.offered, msg.sound);
+      if (this.video) {
+        requireValid(["idle", "starting", "ok", "error"].includes(msg.camera));
+        if (msg.image !== "") {
+          requireValid(this.watch && ["ok", "starting"].includes(msg.camera));
+          decode(msg.image, 91);
+        }
+        fields.push(this.watch, msg.camera, msg.image);
+      }
     }
     const valid = await crypto.subtle.verify(signing, this.device.monitor, decode(msg.signature, 64),
       message("reply", this.session, this.pending, ...fields));
@@ -332,6 +373,7 @@ class Attempt {
     // reachable now. Ask again without extending the verification deadline.
     if (now - this.sent >= warningMs) {
       this.listener.clear();
+      this.viewer.clear();
       return this.probe();
     }
     if (this.audio) {
@@ -339,13 +381,17 @@ class Attempt {
       if (this.closed) return;
       this.mic = msg.mic;
       if (this.sound.enabled) this.sound.receive(this.listener, msg.sound, this.granted);
+      if (this.video)
+        this.viewer.accept(this.session, this.pending, this.watch, msg.camera, msg.image, this.sent);
     }
     this.pending = null;
     this.proof = now;
     this.deadline = now + 12000;
     this.update("connected", now - this.sent);
     this.update("audio", this.audio ? this.sound.status(this.listener, this.mic) : null);
-    if (this.audio && (this.requested !== this.listener.key || this.sound.needsUpdate(this.granted)))
+    this.update("video", this.video ? this.viewer.status(now) : null);
+    if (this.audio && (this.requested !== this.listener.key || this.sound.needsUpdate(this.granted) ||
+        this.video && this.watch !== this.viewer.key))
       return this.probe();
   }
 
@@ -362,6 +408,10 @@ class Attempt {
       if (this.sound.enabled) {
         this.offered = data.sound = this.sound.request(this.permit);
         extra.push(this.offered);
+      }
+      if (this.video) {
+        this.watch = data.watch = this.permit ? this.viewer.key : "";
+        extra.push(this.watch);
       }
       return this.send("probe", data, this.session, this.pending, this.permit, this.requested, ...extra);
     }
