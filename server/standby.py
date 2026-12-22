@@ -2,12 +2,18 @@
 import asyncio
 from collections import deque
 import json
+import os
+from pathlib import Path
 import re
 import time
 from contextlib import suppress
+
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature, encode_dss_signature
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
-from identity import Registry, nonce, state_path, verify
+from identity import Registry, decode, encode, nonce, state_path, verify
+
+INVITATION_TTL = 120
 
 
 def field(msg, name):
@@ -15,6 +21,15 @@ def field(msg, name):
     if not isinstance(value, str) or len(value) > 160:
         raise ValueError
     return value
+
+
+def allowed_origin(ws):
+    # nginx overwrites this header with the dedicated site's fixed HTTPS origin.
+    origins = ws.headers.getlist("origin")
+    if not origins:  # Native Android client
+        return True
+    expected = ws.headers.getlist("x-standby-origin")
+    return len(expected) == 1 and expected[0].startswith("https://") and origins == expected
 
 
 async def receive(ws):
@@ -27,12 +42,23 @@ async def receive(ws):
     msg = json.loads(text)
     if not isinstance(msg, dict):
         raise ValueError
+    # Web Crypto uses fixed-width r || s. Keep the existing DER wire format
+    # for Android and the same signed messages for both subscribers.
+    if "origin" in ws.headers and "signature" in msg:
+        raw = decode(field(msg, "signature"))
+        if len(raw) != 64:
+            raise ValueError
+        msg["signature"] = encode(encode_dss_signature(
+            int.from_bytes(raw[:32], "big"), int.from_bytes(raw[32:], "big")))
     return msg
 
 
 async def send(ws, kind, **data):
     if ws is None:
         return
+    if "origin" in ws.headers and "signature" in data:
+        r, s = decode_dss_signature(decode(data["signature"]))
+        data["signature"] = encode(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
     with suppress(WebSocketDisconnect, OSError, RuntimeError, asyncio.TimeoutError):
         await asyncio.wait_for(ws.send_json(dict(type=kind, **data)), 3)
 
@@ -51,6 +77,8 @@ class Session:
         self.trusted = subscriber
         self.id = nonce()
         self.ticket = None
+        self.pipe = None
+        self.pipe_expiry = None
         self.expires = 0
         self.candidate = None
         self.guest = None
@@ -58,15 +86,41 @@ class Session:
         self.pending_probe = None
         self.recent = deque(maxlen=256)
 
+    def clear_ticket(self):
+        self.ticket = None
+        if self.pipe is not None:
+            self.pipe_expiry.cancel()
+            os.close(self.pipe)
+            self.pipe = None
+            self.db.path.with_name("invitation").unlink(missing_ok=True)
+
+    def offer_local_copy(self):
+        # Linux FIFO in the service's private state directory. One line sits
+        # in a kernel pipe until read once, claimed, cancelled or expired.
+        origin = self.owner.headers.get("x-standby-origin", "")
+        site = re.fullmatch(r"https://([a-z0-9.-]+)(?::[0-9]{1,5})?", origin)
+        if not site:
+            return
+        host = site.group(1)
+        path = self.db.path.with_name("invitation")
+        os.mkfifo(path, 0o600)
+        self.pipe = os.open(path, os.O_RDWR | os.O_NONBLOCK | os.O_NOFOLLOW)
+        self.pipe_expiry = asyncio.get_running_loop().call_later(INVITATION_TTL, self.clear_ticket)
+        payload = f"BM1|subscriber|{host}|{self.ticket}|{self.key}\n"
+        os.write(self.pipe, payload.encode("ascii"))
+
     async def cancel_invite(self):
         guest = self.guest
-        self.ticket = self.candidate = self.guest = None
+        self.clear_ticket()
+        self.candidate = self.guest = None
         await close(guest)
 
     async def control(self, msg):
         kind = field(msg, "type")
         if kind == "invite" and not self.trusted and not self.guest:
-            self.ticket, self.expires = nonce(), time.monotonic() + 120
+            self.clear_ticket()
+            self.ticket, self.expires = nonce(), time.monotonic() + INVITATION_TTL
+            self.offer_local_copy()
             await send(self.owner, "invite", ticket=self.ticket)
         elif kind == "cancel":
             await self.cancel_invite()
@@ -108,7 +162,8 @@ class Session:
         if not self.trusted:
             if not self.ticket or ticket != self.ticket or time.monotonic() >= self.expires:
                 raise ValueError
-            self.ticket, self.candidate, self.guest = None, key, ws
+            self.clear_ticket()
+            self.candidate, self.guest = key, ws
             await send(self.owner, "candidate", key=key)
             await send(ws, "waiting")
         elif self.trusted == key and not ticket:
@@ -130,9 +185,15 @@ class Session:
 
 
 def create_app(path=None):
-    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
-    db = Registry(path or state_path())
+    path = Path(path or state_path())
+    db = Registry(path)
     active = None
+
+    # Remove a stale, empty FIFO after an unclean shutdown.
+    endpoint = path.with_name("invitation")
+    if endpoint.is_fifo():
+        endpoint.unlink()
+    app = FastAPI(docs_url=None, redoc_url=None, openapi_url=None)
 
     @app.get("/healthz")
     async def health():
@@ -141,7 +202,7 @@ def create_app(path=None):
     @app.websocket("/v1/standby")
     async def connect(ws: WebSocket):
         nonlocal active
-        if "origin" in ws.headers or ws.url.query:
+        if not allowed_origin(ws) or ws.url.query:
             await ws.close()
             return
         await ws.accept()
@@ -152,6 +213,8 @@ def create_app(path=None):
             auth = await asyncio.wait_for(receive(ws), 10)
             role, key, ticket = (field(auth, name) for name in ("role", "key", "ticket"))
             if field(auth, "type") != "auth" or role not in ("monitor", "subscriber"):
+                raise ValueError
+            if "origin" in ws.headers and role != "subscriber":
                 raise ValueError
             if ticket and not re.fullmatch(r"[A-Za-z0-9_-]{43}", ticket):
                 raise ValueError

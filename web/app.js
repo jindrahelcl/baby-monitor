@@ -1,0 +1,184 @@
+import { invitation, Link, preferences } from "./standby.js";
+import { scan } from "./scanner.js";
+
+const el = id => document.getElementById(id);
+const lens = document.querySelector(".lens");
+let storage, saved, link, stopCamera;
+let generation = 0;
+
+el("host").textContent = location.host;
+el("command").textContent = "sudo -u baby-monitor timeout 2 head -n1 /var/lib/baby-monitor/invitation";
+
+function notice(message = "") {
+  el("notice").hidden = !message;
+  el("notice").textContent = message;
+}
+
+function view(panel, status, title, detail, cancel = "") {
+  for (const section of document.querySelectorAll("section")) section.hidden = section.id !== panel;
+  document.body.dataset.panel = panel;
+  el("status").textContent = status;
+  el("title").textContent = title;
+  el("detail").textContent = detail;
+  el("cancel").hidden = !cancel;
+  el("cancel").textContent = cancel;
+  el("invitation").value = "";
+  lens.hidden = panel !== "camera";
+  notice();
+}
+
+function home(message) {
+  generation++;
+  stopCamera?.();
+  stopCamera = null;
+  if (saved) {
+    view("returning", "Disconnected", "Browser paired",
+      "Start standby on the monitor, then connect from this browser.");
+  } else {
+    view("pair", "Not paired", "Pair this browser",
+      "On the phone, tap Start standby, then Pair a subscriber. Leave the QR code on screen.");
+  }
+  notice(message);
+}
+
+function terminal(message) {
+  view("terminal", "Pairing", "Use Pi invitation",
+    "While the phone shows the QR code, run this once over SSH on the Pi. Pair within two minutes.",
+    "Cancel");
+  notice(message);
+  el("invitation").focus();
+}
+
+const failures = {
+  ended: "Standby ended on the monitor.",
+  revoked: "The monitor revoked this browser’s access.",
+  invalid: "Couldn’t verify the monitor. Check the pairing on your phone.",
+  timeout: "The monitor stopped replying. Keep both screens active and try again.",
+  lost: "Connection lost. Check the network and start standby on the monitor.",
+};
+
+function connect(device, ticket = "") {
+  view("pending", "Connecting", "Connecting…", "Waiting for the monitor.", "Cancel");
+  const current = ++generation;
+  function update(state, value) {
+    if (current !== generation) return;
+    if (state === "waiting") {
+      view("comparison", "Pairing", "Compare both screens",
+        "Check all four groups on the phone. If they match, tap Codes match · Approve. Otherwise tap Reject.", "Cancel");
+      el("fingerprint").textContent = device.fingerprint;
+    } else if (state === "verifying") {
+      view("pending", "Connecting", "Verifying monitor…", "Waiting for a signed reply.", "Cancel");
+    } else if (state === "connected") {
+      if (!saved) {
+        saved = device;
+        storage.save(device).catch(() => {
+          if (current === generation) notice("Pairing only lasts in this tab. Allow site storage to reconnect later.");
+        });
+      }
+      if (el("metrics").hidden || document.body.dataset.panel === "stale") {
+        view("metrics", "Connected", "Monitor connected",
+          "The phone is replying to signed checks every two seconds. Keep both screens active for this test.", "Disconnect");
+      }
+      el("rtt").textContent = value + " ms";
+      el("age").textContent = "Just now";
+    } else if (state === "age") {
+      el("age").textContent = value < 1000 ? "Just now" : Math.floor(value / 1000) + " s ago";
+      if (value >= 5000 && document.body.dataset.panel !== "stale") {
+        document.body.dataset.panel = "stale";
+        el("status").textContent = "Delayed";
+        el("title").textContent = "Reply overdue";
+        el("detail").textContent = "The monitor hasn’t replied in five seconds. Waiting for a fresh reply…";
+      }
+    } else {
+      link = null;
+      if (state === "revoked") {
+        saved = null;
+        storage.forget().catch(() => notice("Clear this site’s data to remove the old pairing."));
+      }
+      let message = failures[state];
+      if (state === "declined") message = saved ?
+        "Connection declined. Check that standby is running, this browser is approved and no other tab is connected." :
+        "Invitation closed or expired. Tap Pair a subscriber again on the monitor.";
+      home(message);
+    }
+  }
+  try {
+    link = new Link(device, ticket, update);
+  } catch {
+    home(failures.lost);
+  }
+}
+
+async function pair(text) {
+  stopCamera?.();
+  stopCamera = null;
+  const current = ++generation;
+  const manual = !el("terminal").hidden;
+  el("invitation").value = "";
+  try {
+    const { ticket, device } = await invitation(text);
+    if (current === generation) connect(device, ticket);
+  } catch {
+    if (current === generation) {
+      const error = "Use a subscriber invitation from this server. Check that the entire code is included.";
+      if (manual) terminal(error);
+      else home(error);
+    }
+  }
+}
+
+el("manual").onclick = () => terminal();
+el("copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(el("command").textContent);
+    el("copy").textContent = "Copied";
+    setTimeout(() => { el("copy").textContent = "Copy command"; }, 2000);
+  } catch {
+    notice("Select the command and copy it manually.");
+  }
+};
+el("request").onclick = () => pair(el("invitation").value);
+el("invitation").onkeydown = event => {
+  if (event.key === "Enter") el("request").click();
+};
+el("scan").onclick = () => {
+  view("camera", "Scanning", "Scan the QR code",
+    "Hold the phone up to your webcam. Fit the entire QR code inside the square. Frames stay in this tab.", "Cancel");
+  stopCamera = scan(document.querySelector("video"), pair, home);
+};
+el("connect").onclick = () => connect(saved);
+el("forget").onclick = async () => {
+  if (!confirm("Remove this browser’s key? Revoke the subscriber on the phone before pairing again.")) return;
+  try {
+    await storage.forget();
+    saved = null;
+    home();
+  } catch {
+    notice("Couldn’t remove the pairing. Clear this site’s data in your browser.");
+  }
+};
+el("cancel").onclick = () => link ? link.close() : home();
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden && stopCamera) home("Scan cancelled when you left this tab.");
+  if (!document.hidden) link?.tick();
+});
+window.addEventListener("pagehide", () => {
+  generation++;
+  stopCamera?.();
+  link?.close();
+  link = null;
+  el("invitation").value = "";
+});
+window.addEventListener("pageshow", event => {
+  if (event.persisted) location.reload();
+});
+
+try {
+  if (!isSecureContext || !crypto.subtle || location.protocol !== "https:") throw new Error();
+  storage = await preferences();
+  saved = await storage.load();
+  home();
+} catch {
+  view("unavailable", "Unavailable", "Browser unavailable",
+    "Open this site over HTTPS in a current browser with site storage enabled.");
+}

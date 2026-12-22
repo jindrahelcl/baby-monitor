@@ -1,18 +1,18 @@
 # Baby Monitor
 
-A personal Android baby monitor with a planned web viewer and self-hosted Raspberry Pi backend. See the [development plan](docs/development-plan.md) for milestones and privacy requirements.
+A personal Android baby monitor with a browser subscriber and self-hosted Raspberry Pi backend. See the [development plan](docs/development-plan.md) for milestones and privacy requirements.
 
 ## M1 · Monitor Standby
 
-Use this prototype to test pairing between **two Android phones** through a Raspberry Pi. This is a separate APK from Monitor Check. It has no microphone permission. The camera scans QR codes. Keep both apps open for this test. There is no live media, background monitoring or audible warning yet.
+Test one Android monitor with **one subscriber**, either a browser or another Android phone. Use the Monitor Standby APK (v0.2) and keep both screens active. Cameras only scan QR codes. This prototype has no live audio, video, background monitoring or alerts.
 
-1. Follow the [Pi installation guide](deploy/README.md) to start the service, configure HTTPS and display a five-minute setup QR in a private terminal.
-2. On the bedroom phone, tap **Scan QR code**, scan the terminal and confirm the hostname. Tap **Start standby**.
-3. Choose **Pair a subscriber**. On the second phone, scan the new code, check the hostname and tap **Request pairing**. The invitation expires after two minutes.
-4. Compare all four groups of the subscriber fingerprint on both screens. Approve on the monitor only if they match. Both phones should show an authenticated peer.
-5. Tap **Stop standby**. Check that the subscriber disconnects and cannot join again until the monitor starts locally. Start standby and reconnect without a new code. Then try **Revoke subscriber** and verify that the old approval no longer works.
+1. Follow the [Pi installation guide](deploy/README.md) to start the service and configure HTTPS. For first enrollment, tap **Scan QR code** on the monitor and scan the setup code in the Pi terminal. Confirm the hostname.
+2. On the monitor, tap **Start standby**, then **Pair a subscriber**. Leave the two-minute QR code on screen.
+3. On a laptop, open the dedicated HTTPS site in a regular browser profile. Choose **Use Pi invitation** to copy the command, run it over SSH and paste the private result into the browser. Or choose **Scan QR with webcam** and hold up the phone. For an Android subscriber, scan the QR with the app and tap **Request pairing**.
+4. Compare all four fingerprint groups. Tap **Codes match · Approve** on the monitor only if they match. Expect **Subscriber authenticated** on the monitor and **Connected** in the browser.
+5. Tap **Stop standby**. The browser should disconnect. Tap **Start standby** on the phone and **Connect** in the same browser profile. Reconnecting needs no new invitation.
 
-The monitor stays enrolled after revocation. A revoked subscriber needs a fresh invitation. Keep enrollment codes, pairing screenshots, device data and hostnames private.
+To change subscribers, choose **Revoke subscriber** on the monitor before pairing another device. This keeps the monitor enrolled. Clearing browser data or choosing **Forget this browser** removes the local key only. Keep invitations, fingerprints and hostnames private.
 
 ## M0 · Monitor Check
 
@@ -57,4 +57,12 @@ python3 -m venv .venv
 export BM_TEST_PYTHON="$PWD/.venv/bin/python"
 cd android
 ./gradlew :standby:testDebugUnitTest --rerun-tasks
+```
+
+For the optional browser test on Linux, install nginx and use the Python environment above. The test starts a separate nginx on loopback with a temporary certificate. It drives Chromium through terminal pairing, simulated webcam scanning, stop, rejoin, delayed replies and revocation. Set `NGINX_BIN` or `BROWSER_BIN` to override the test executables.
+
+```sh
+.venv/bin/python -m pip install playwright
+.venv/bin/python -m playwright install chromium
+PYTHONPATH=server .venv/bin/python server/tests/browser.py
 ```

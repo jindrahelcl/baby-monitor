@@ -19,6 +19,22 @@ curl -fsS http://127.0.0.1:8765/healthz
 
 The installer builds and tests a virtual environment as your login user. It then uses sudo to install a dedicated service account, a runtime under /opt/baby-monitor and a systemd unit. State lives under /var/lib/baby-monitor. It does not configure nginx or change DNS. For updates, run `git pull --ff-only` and repeat `./deploy/install-service` outside an active session. A restart ends standby. Previous runtime directories are retained for rollback.
 
+## Install or update the browser subscriber
+
+Copy the public assets from the repository root. Repeat this step on updates. Keep the checkout and all private state outside the web root.
+
+```sh
+sudo install -d -m 755 /var/www/baby-monitor
+sudo install -m 644 web/* /var/www/baby-monitor/
+```
+
+For an existing M1 service with matching Python requirements, update the relay manually with the commands below. The restart ends standby and keeps enrollment. Apply the updated nginx template as well. If the certificate and site symlink already exist, skip those two steps.
+
+```sh
+sudo install -m 644 server/standby.py /opt/baby-monitor/venv/
+sudo systemctl restart baby-monitor
+```
+
 ## Connect nginx
 
 Set the DNS record to reach your router before requesting a certificate. From the repository root, set HOST to your dedicated lowercase hostname. Use the certificate paths reported by Certbot if they differ from the template. Skip certificate issuance if you already have an appropriate certificate. Do not overwrite another site's configuration.
@@ -35,7 +51,7 @@ sudo nginx -t && sudo systemctl reload nginx
 curl -fsS "https://$HOST/healthz"
 ```
 
-Use a dedicated site name and check the response from mobile data as well as home Wi-Fi. The expected body is `{"ok":true}`. If the public name works only on mobile data, check router NAT loopback or use local DNS pointing that name at the Pi. The default site root returns 404 by design. If needed, disable this site by unlinking only its symlink in sites-enabled and testing nginx before reload.
+Use a dedicated site name and check the response from mobile data as well as home Wi-Fi. The expected body is `{"ok":true}`. If the public name works only on mobile data, check router NAT loopback or use local DNS pointing that name at the Pi. The site root should show **Monitor Standby**. The template overwrites the upstream X-Standby-Origin header with the exact allowed browser origin. Keep this directive when adapting a site. If needed, disable this site by unlinking only its symlink in sites-enabled and testing nginx before reload.
 
 ## Enroll one monitor
 
@@ -49,9 +65,21 @@ Scan the setup code in the Android standby app and check the displayed host befo
 
 Only the monitor can approve or revoke the subscriber. If the monitor is lost or its key is erased, stop the service and move the private database aside from a trusted Pi login before starting fresh. This deliberately invalidates **all** existing pairings. Never put that database in the checkout.
 
+## Pair a browser without a webcam
+
+Open the site in the browser. Tap **Pair a subscriber** on the active monitor. While the QR code is visible, run this once in a private Pi terminal.
+
+```sh
+sudo -u baby-monitor timeout 2 head -n1 /var/lib/baby-monitor/invitation
+```
+
+Paste the entire line into **Use Pi invitation** and click **Request pairing**. Compare all four fingerprint groups before approving on the phone. The command reads the same invitation from a private Linux named pipe. It cannot start a session, issue a new ticket or approve a browser. The pipe holds one line in memory. If you need another copy, cancel the invitation on the phone and create a fresh one. Keep the terminal and clipboard private.
+
 ## Trust boundaries
 
 - One service worker handles one active monitor and one subscriber. SQLite stores device public keys and a digest of a pending setup ticket. No unattended registration is available.
-- The server sends a fresh challenge per WebSocket. Both Android clients prove possession of a P-256 signing key. The subscriber invitation expires after two minutes or a single claim. Verify the subscriber key fingerprint in person before approving it.
-- Both phones verify signed standby probes bound to a fresh session and a subscriber nonce. HTTPS protects the transport. The Pi sees session metadata, manages availability and can interrupt a session. A heartbeat proves a responding app, not working media or a working alarm.
-- This is a prototype. Do not use it to supervise a child. Do not enable frame-level request logging, publish setup codes or include production data in bug reports. The browser, media, unattended background operation and automatic recovery are future milestones.
+- The server sends a fresh challenge per WebSocket. Both clients prove possession of a P-256 signing key. The subscriber invitation expires after two minutes or a single claim. Verify the subscriber key fingerprint in person before approving it.
+- Both devices verify signed standby probes bound to a fresh session and a subscriber nonce. HTTPS protects the transport. The Pi sees session metadata, manages availability and can interrupt a session. A heartbeat confirms only that the app responded. It cannot verify media or alarm delivery.
+- The browser stores a non-exportable signing key and the monitor binding in IndexedDB after the first verified reply. Anyone with access to that browser profile can use the pairing. The Pi serves the browser code and must be trusted. The browser has no third-party network dependencies.
+- The QR decoder is [jsQR 1.4.0](https://github.com/cozmo/jsQR), bundled locally under the [Apache 2.0 license](../web/jsQR-LICENSE.txt). The minified script uses the npm package's `dist/jsQR.js` with Terser 5.44.1, `-c -m --format ascii_only` and an attribution header.
+- This is a prototype. Do not use it to supervise a child. Do not enable frame-level request logging, publish setup codes or include production data in bug reports. Media, unattended background operation and automatic recovery are future milestones.

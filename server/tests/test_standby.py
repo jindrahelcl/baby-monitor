@@ -4,6 +4,8 @@ import json
 from pathlib import Path
 import socket
 import sqlite3
+import stat
+import subprocess
 import tempfile
 import unittest
 from contextlib import closing
@@ -11,11 +13,12 @@ from unittest.mock import patch
 
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
+from cryptography.hazmat.primitives.asymmetric.utils import decode_dss_signature
 import uvicorn
 from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
-from identity import Registry, encode, nonce
+from identity import Registry, decode, encode, nonce
 from standby import create_app
 
 
@@ -69,7 +72,8 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await asyncio.wait_for(self.task, 5)
 
     async def open(self):
-        ws = await connect(self.url, proxy=None)
+        ws = await connect(self.url, proxy=None, additional_headers={
+            "X-Standby-Origin": "https://monitor.example.com"})
         self.sockets.append(ws)
         return ws, (await read(ws, "challenge"))["nonce"]
 
@@ -173,8 +177,59 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await self.denied(sub)
         self.assertIsNone(self.db.authenticate_owner(self.owner.key, ""))
 
-    async def test_refuse_browser_origins_and_query_parameters(self):
-        with self.assertRaises(InvalidStatus):
-            await connect(self.url, origin="https://monitor.example.com", proxy=None)
+    async def test_private_invitation_lifetime(self):
+        endpoint = self.path.with_name("invitation")
+
+        def local():
+            self.assertTrue(stat.S_ISFIFO(endpoint.stat().st_mode))
+            self.assertEqual(stat.S_IMODE(endpoint.stat().st_mode), 0o600)
+            return subprocess.check_output(["head", "-n1", str(endpoint)], timeout=2, text=True).strip()
+
+        self.assertFalse(endpoint.exists())
+        mon = await self.ready()
+        await send(mon, "invite")
+        ticket = (await read(mon, "invite"))["ticket"]
+        self.assertEqual(local(), f"BM1|subscriber|monitor.example.com|{ticket}|{self.owner.key}")
+        await send(mon, "cancel")
+        await read(mon, "cancelled")
+        self.assertFalse(endpoint.exists())
+        await self.denied(await self.login(self.sub, ticket=ticket))
+        await send(mon, "invite")
+        ticket = (await read(mon, "invite"))["ticket"]
+        sub = await self.login(self.sub, ticket=ticket)
+        await read(sub, "waiting")
+        self.assertFalse(endpoint.exists())
+
+    async def test_unclaimed_invitation_cleanup(self):
+        endpoint = self.path.with_name("invitation")
+        mon = await self.ready()
+        with patch("standby.INVITATION_TTL", 0.1):
+            await send(mon, "invite")
+            ticket = (await read(mon, "invite"))["ticket"]
+        await asyncio.sleep(.2)
+        self.assertFalse(endpoint.exists())
+        await self.denied(await self.login(self.sub, ticket=ticket))
+        await send(mon, "invite")
+        await read(mon, "invite")
+        self.assertTrue(endpoint.exists())
+        await send(mon, "stop")
+        await self.denied(mon)
+        self.assertFalse(endpoint.exists())
+
+    async def test_browser_origins_roles_and_query_parameters(self):
+        origin = "https://monitor.example.com"
+        headers = [("X-Standby-Origin", origin)]
+        for value, extra in [(origin, []), ("null", headers), (origin, headers + [("Origin", origin)]),
+                             ("http://monitor.example.com", headers), (origin + ".invalid", headers)]:
+            with self.assertRaises(InvalidStatus):
+                await connect(self.url, origin=value, additional_headers=extra, proxy=None)
         with self.assertRaises(InvalidStatus):
             await connect(self.url + "?token=bad", proxy=None)
+        async with connect(self.url, origin=origin, additional_headers=headers, proxy=None) as ws:
+            challenge = (await read(ws, "challenge"))["nonce"]
+            auth = self.owner.auth("monitor", challenge, self.db.issue())
+            r, s = decode_dss_signature(decode(auth["signature"]))
+            auth["signature"] = encode(r.to_bytes(32, "big") + s.to_bytes(32, "big"))
+            await send(ws, "auth", **auth)
+            await self.denied(ws)
+        await self.ready()
