@@ -1,6 +1,9 @@
 import { decode, encode, message, requireValid } from "./wire.js";
 
 const algorithm = { name: "ECDH", namedCurve: "P-256" };
+const baseLead = .10;
+const maxLead = .60;
+const queueLimit = .68;
 export const micStates = new Map([
   ["ok", "Microphone active"],
   ["unchecked", "Microphone active · mute status unknown"],
@@ -67,6 +70,8 @@ export class Listener {
     this.generation = Symbol();
     this.lease = null;
     this.last = this.next = this.level = this.catchUp = 0;
+    this.arrival = null;
+    this.late = this.reserve = this.holdUntil = 0;
     for (const node of this.nodes) {
       node.stop();
       node.disconnect();
@@ -115,7 +120,7 @@ export class Listener {
       const ctx = this.context;
       const now = ctx.currentTime;
       // Keep a hard ceiling even if the device stops draining its audio buffer.
-      if (ctx.state !== "running" || this.next - now > .44) return;
+      if (ctx.state !== "running" || this.next - now > queueLimit) return;
       const buffer = ctx.createBuffer(1, 640, 16000);
       const peak = decodePcm(raw, buffer.getChannelData(0));
       this.level = Math.max(peak, this.level * .90);
@@ -130,17 +135,34 @@ export class Listener {
   }
 
   schedule(node, now) {
+    const duration = node.buffer.duration;
+    // Measure delays on the audio clock. Late blocks often arrive in a
+    // burst. Count that delay once, then subtract it as the burst drains.
+    if (this.arrival === null || now - this.arrival > 1.5) {
+      this.late = this.reserve = this.holdUntil = 0;
+    } else {
+      // Allow for small differences between capture and playback clocks.
+      this.late = Math.max(0, Math.min(queueLimit, this.late + now - this.arrival - duration * 1.04));
+      // Remember recurring stalls. After five calmer seconds give back
+      // 10 ms of extra buffering per second instead of dropping blocks.
+      if (this.late > 0 && this.late >= this.reserve) this.holdUntil = now + 5;
+      if (now > this.holdUntil) this.reserve -= duration * .01;
+      this.reserve = Math.min(maxLead - baseLead, Math.max(this.late, this.reserve));
+    }
+    this.arrival = now;
+    const target = Math.max(.06, baseLead + this.reserve - this.late);
     if (this.next < now + .005) {
-      this.next = now + .10;
+      this.next = now + target;
       this.catchUp = 0;
     }
-    // The capture and playback clocks can drift. Drain a growing queue
-    // gradually so a small clock difference doesn't cost whole blocks.
-    const excess = Math.max(0, this.next - now - .13);
-    this.catchUp += .18 * (Math.min(.045, excess * .4) - this.catchUp);
+    // Rebuild a thin buffer without inserting silence. Keep the rate
+    // unchanged near the target and gently drain any excess afterwards.
+    const error = this.next - now - target;
+    const adjust = error < -.02 ? error + .02 : Math.max(0, error - .02) * .4;
+    this.catchUp += .18 * (Math.max(-.03, Math.min(.045, adjust)) - this.catchUp);
     node.playbackRate.value = 1 + this.catchUp;
     node.start(this.next);
-    this.next += node.buffer.duration / node.playbackRate.value;
+    this.next += duration / node.playbackRate.value;
   }
 
   status(mic) {
