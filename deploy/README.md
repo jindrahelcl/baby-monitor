@@ -19,9 +19,11 @@ curl -fsS http://127.0.0.1:8765/healthz
 
 The installer builds and tests a virtual environment as your login user. It then uses sudo to install a dedicated service account, a runtime under /opt/baby-monitor and a systemd unit. State lives under /var/lib/baby-monitor. It does not configure nginx or change DNS. For updates, run `git pull --ff-only` and repeat `./deploy/install-service` outside an active session. A restart ends standby. Previous runtime directories are retained for rollback.
 
-## Update an existing v0.3 or v0.4 installation to v0.5
+## Update an existing v0.3 through v0.5 installation to v0.6
 
-Stop the session first. From the existing checkout run `git pull --ff-only && sudo make server web`. This replaces the relay code and web assets and restarts the service. Install v0.5 on each Android device and refresh the paired browser. Both the monitor and relay need the update for the subscriber to recognize a confirmed Stop. Keep the existing pairing. See the [one-install test](../README.md#quick-test-with-one-install).
+Stop the current session. If using the private test ZIP, follow the [update instructions](../README.md#update-from-v03-through-v05). The ZIP installs the relay and web assets from a temporary source tree. It leaves your original checkout at its current revision.
+
+If your checkout already contains v0.6, run `sudo make server web` there. This restarts the service. Install v0.6 over the existing Android app and refresh the paired browser. Keep the current pairing and nginx configuration. Update both clients and the relay to use sound detection. See the [one-install test](../README.md#quick-test-with-one-install).
 
 ## Install or update the browser subscriber
 
@@ -111,6 +113,7 @@ Paste the entire line into **Use Pi invitation** and click **Request pairing**. 
 - Starting with v0.4 the paired subscriber can request audio when the user has locally enabled the microphone. The relay forwards fixed-size encrypted packets to that subscriber while signed requests and replies are current. No media files, additional ports or database migration are needed. The Pi still knows when listening occurs and supplies the browser code.
 - A v0.3.1 or later monitor can replace a stale connection from the same local Start. Each new connection gets a fresh challenge and channel. Only a later connection from that monitor with proof of the same running session may take over. When the phone is temporarily offline, the Pi tells only the previously approved, authenticated subscriber to retry. Stop and revocation end automatic recovery.
 - In v0.5 an armed subscriber checks a monitor confirmation bound to the current channel and last answered probe before accepting a quiet Stop or revocation. After a relay restart, the already approved subscriber can ask to keep retrying while waiting for the phone. No client can create or restart a monitor session this way.
+- In v0.6 the paired subscriber can request sound alerts, automatic listening and level readings. The relay sees the selected mode, detector settings, event timing and requested readings. It forwards encrypted audio only for live listening or triggered playback under a current grant. No additional services or stored event history are required.
 - The browser stores a non-exportable signing key and the monitor binding in IndexedDB after the first verified reply. Anyone with access to that browser profile can use the pairing. The Pi serves the browser code and must be trusted. The browser has no third-party network dependencies.
 - The QR decoder is [jsQR 1.4.0](https://github.com/cozmo/jsQR), bundled locally under the [Apache 2.0 license](../web/jsQR-LICENSE.txt). The minified script uses the npm package's `dist/jsQR.js` with Terser 5.44.1, `-c -m --format ascii_only` and an attribution header.
 - This is a prototype. Do not use it to supervise a child. Do not enable frame-level request logging, publish setup codes or include production data in bug reports. Alarm delivery still needs physical testing. Video and unattended operation are future milestones.

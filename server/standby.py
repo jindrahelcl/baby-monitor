@@ -16,6 +16,7 @@ from identity import Registry, decode, encode, nonce, state_path, verify
 
 INVITATION_TTL = 120
 AUDIO = "ima1"
+SOUND = "gate1"
 FRAME_SIZE = 348
 LEASE = 5
 MIC_STATES = {"ok", "unchecked", "starting", "muted", "stalled", "error"}
@@ -26,6 +27,41 @@ def field(msg, name):
     if not isinstance(value, str) or len(value) > 160:
         raise ValueError
     return value
+
+
+def detector_settings(values):
+    if (len(values) != 3 or not re.fullmatch(r"-(?:[5-9]|[1-5][0-9]|60)", values[0])
+            or values[1] not in {"200", "400", "800", "1200", "2000"}
+            or values[2] not in {"2", "5", "10", "20", "30", "60"}):
+        raise ValueError
+
+
+def sound_request(value, listen, permit):
+    parts = value.split(",")
+    if len(parts) == 5:
+        detector_settings(parts[2:])
+    elif len(parts) != 2:
+        raise ValueError
+    mode, meter = parts[:2]
+    if (mode not in {"idle", "live", "auto", "notify"} or meter not in {"0", "1"}
+            or bool(listen) != (mode in {"live", "auto"}) or (not permit and value != "idle,0")):
+        raise ValueError
+
+
+def accepts_audio(request, report):
+    parts = report.split(",")
+    if len(parts) != 7:
+        raise ValueError
+    detector_settings(parts[:3])
+    mode, meter = request.split(",")[:2]
+    event, active, playing, level = parts[3:]
+    if (not re.fullmatch(r"0|[1-9][0-9]{0,8}", event) or active not in {"0", "1"}
+            or playing not in {"0", "1"} or (event == "0" and "1" in (active, playing))
+            or (mode != "auto" and playing == "1") or (mode not in {"auto", "notify"} and event != "0")
+            or not re.fullmatch(r"0|-(?:[1-9]|[1-8][0-9]|9[0-6])", level)
+            or (meter == "0" and level != "-96")):
+        raise ValueError
+    return mode == "live" or playing == "1"
 
 
 def allowed_origin(ws):
@@ -122,14 +158,16 @@ class Session:
         self.reset_audio()
 
     def reset_audio(self):
-        self.audio = False
+        self.audio = self.sound = self.sending = False
+        self.request = self.granted = self.answered = ""
+        self.progress = 0
         self.permit = self.listen = ""
         self.audio_until = 0
 
     async def forward(self, frame):
         # Drop packets in flight at Stop/leave, and limit how long a slow
         # listener can block the monitor's control channel.
-        if self.peer and self.audio and time.monotonic() < self.audio_until:
+        if self.peer and self.audio and self.sending and time.monotonic() < self.audio_until:
             with suppress(WebSocketDisconnect, OSError, RuntimeError, asyncio.TimeoutError):
                 await asyncio.wait_for(self.peer.send_bytes(frame), .25)
 
@@ -201,6 +239,17 @@ class Session:
             await send(old, "revoked", **confirmation)
             await close(old)
             await send(self.owner, "revoked")
+        elif kind == "sound":
+            if not self.peer or not self.sound or field(msg, "nonce") != self.answered:
+                return
+            index, report, signature = (field(msg, name) for name in ("index", "sound", "signature"))
+            if not self.answered or index != str(self.progress + 1):
+                raise ValueError
+            verify(self.key, signature, "sound", self.id, self.answered, index, report)
+            self.progress += 1
+            allow = accepts_audio(self.granted, report)
+            self.sending = allow and self.request == self.granted
+            await send(self.peer, "sound", nonce=self.answered, index=index, sound=report, signature=signature)
         elif kind == "reply":
             challenge = field(msg, "nonce")
             if self.peer and challenge == self.pending_probe:
@@ -213,10 +262,19 @@ class Session:
                     if source and (not self.listen or state not in {"ok", "unchecked"}
                                    or len(decode(source)) != 91):
                         raise ValueError
-                    verify(self.key, signature, "reply", self.id, challenge, self.listen, state, permit, source)
+                    details = dict(mic=state, permit=permit, source=source)
+                    extra = ()
+                    if self.sound:
+                        report = field(msg, "sound")
+                        extra = (self.request, report)
+                        details["sound"] = report
+                    verify(self.key, signature, "reply", self.id, challenge, self.listen, state, permit, source, *extra)
+                    self.sending = not self.sound or accepts_audio(self.request, report)
+                    self.granted = self.request
+                    self.answered = challenge
+                    self.progress = 0
                     self.permit = permit
                     self.audio_until = time.monotonic() + LEASE if source else 0
-                    details = dict(mic=state, permit=permit, source=source)
                 else:
                     verify(self.key, signature, "reply", self.id, challenge)
                 self.pending_probe = None
@@ -232,6 +290,9 @@ class Session:
         self.reset_audio()
         self.audio = self.owner.state.audio and self.peer.state.audio
         capability = {"audio": AUDIO} if self.audio else {}
+        self.sound = self.audio and self.owner.state.sound and self.peer.state.sound
+        if self.sound:
+            capability["sound"] = SOUND
         # The owner must see joined before a fast subscriber's first probe.
         await send(self.owner, "joined", key=self.trusted, **capability)
         await send(self.peer, "joined", session=self.id, key=self.key, **binding, **capability)
@@ -263,11 +324,18 @@ class Session:
             permit, listen = field(msg, "permit"), field(msg, "listen")
             if self.pending_probe or permit != self.permit or (listen and (not permit or len(decode(listen)) != 91)):
                 raise ValueError
-            verify(self.trusted, signature, "probe", self.id, challenge, permit, listen)
-            self.listen = listen
-            if not listen:
-                self.audio_until = 0
             details = dict(permit=permit, listen=listen)
+            extra = ()
+            if self.sound:
+                request = field(msg, "sound")
+                sound_request(request, listen, permit)
+                details["sound"] = request
+                extra = (request,)
+            verify(self.trusted, signature, "probe", self.id, challenge, permit, listen, *extra)
+            if not listen or listen != self.listen:
+                self.audio_until = 0
+            self.listen = listen
+            self.request = details.get("sound", "")
         else:
             verify(self.trusted, signature, "probe", self.id, challenge)
         self.recent.append(challenge)
@@ -314,6 +382,7 @@ def create_app(path=None):
                 raise ValueError
             verify(key, field(auth, "signature"), "auth", role, challenge, ticket)
             ws.state.audio = auth.get("audio") == AUDIO
+            ws.state.sound = auth.get("sound") == SOUND
             if role == "monitor":
                 run = MonitorRun.check(auth, key, channel)
                 previous = active
@@ -349,7 +418,7 @@ def create_app(path=None):
                     return
                 await session.join(ws, key, ticket)
 
-            start, count, frames = time.monotonic(), 0, 0
+            start, count, frames, events = time.monotonic(), 0, 0, 0
             while active is session:
                 if ws is session.guest:
                     # Wait for the owner's approval or the next message. Idle guests expire.
@@ -365,12 +434,20 @@ def create_app(path=None):
                 if active is not session:
                     break
                 if time.monotonic() - start > 10:
-                    start, count, frames = time.monotonic(), 0, 0
+                    start, count, frames, events = time.monotonic(), 0, 0, 0
                 if isinstance(msg, bytes):
                     frames += 1
                     if frames > 320:
                         raise ValueError
                     await session.forward(msg)
+                    continue
+                # Level updates and sound transitions have their own budget
+                # so an open settings panel cannot crowd out heartbeat replies.
+                if ws is session.owner and session.sound and msg.get("type") == "sound":
+                    events += 1
+                    if events > 40:
+                        raise ValueError
+                    await session.control(msg)
                     continue
                 count += 1
                 if count > 40:

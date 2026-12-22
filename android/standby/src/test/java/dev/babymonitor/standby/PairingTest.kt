@@ -72,6 +72,54 @@ class PairingTest {
         channel.reset()
     }
 
+    @Test fun continuingSoundKeepsItsEventAcrossAHandoffWithoutSendingAudio() {
+        val owner = phone()
+        val subscriber = phone()
+        val mic = object : Input {
+            override var forwarding = false
+            override fun health() = "ok"
+            override fun start(frame: (ShortArray, Long) -> Unit) = error("No real microphone")
+            override fun close() {}
+        }
+        val channel = LiveAudio(mic, Speaker())
+        fun subscribe(): SoundReport {
+            val session = nonce()
+            channel.joined(true, true)
+            fun probe(token: String, request: String): Map<String, String> {
+                val n = nonce()
+                val packet = JSONObject(packet("probe", "nonce" to n, "permit" to token,
+                    "listen" to "", "sound" to request,
+                    "signature" to subscriber.sign("probe", session, n, token, "", request)))
+                return channel.respond(packet, subscriber.key, owner, session, n).toMap()
+            }
+            val first = probe("", "idle,0")
+            assertEquals("-35,400,10,0,0,0,-96", first.getValue("sound"))
+            val notify = SoundRequest(SoundMode.NOTIFY)
+            return SoundReport.read(probe(first.getValue("permit"), notify.wire()).getValue("sound"), notify)
+        }
+        fun frames(count: Int) {
+            repeat(count) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40))
+                assertNull(channel.capture(ShortArray(640) { 8000 }, SystemClock.elapsedRealtime()))
+                assertFalse(mic.forwarding)
+            }
+        }
+        assertFalse(subscribe().active)
+        frames(10)
+        assertTrue(channel.report.active)
+        assertEquals(1, channel.report.event)
+        channel.reset()
+        frames(30)
+        assertFalse(channel.report.active)
+        assertNull(channel.event(owner, nonce(), nonce()))
+        val resumed = subscribe()
+        assertTrue(resumed.active)
+        assertEquals(1, resumed.event)
+        frames(10)
+        assertEquals(1, channel.report.event)
+        channel.close()
+    }
+
     @Test fun subscriberResumesOnlyAnAuthenticatedContinuation() {
         val old = MonitorBinding(nonce(), 2, nonce())
         assertTrue(old.resumes(old))
@@ -179,6 +227,38 @@ class PairingTest {
             assertEquals(1, restarted.reconnects)
             restarted.capture(tone(), SystemClock.elapsedRealtime())
             until { heard.size == 2 }
+            assertTrue(returning.audio.controls)
+            returning.select(SoundMode.IDLE)
+            until { !mic.forwarding }
+            returning.settings(true, SoundOptions(-24, 200, 2))
+            until { !returning.audio.applying && returning.audio.options == SoundOptions(-24, 200, 2) }
+            assertEquals(returning.audio.options, restarted.audio.options)
+            returning.settings(false)
+            returning.select(SoundMode.NOTIFY)
+            until { restarted.audio.mode == SoundMode.NOTIFY }
+            fun frames(count: Int, amplitude: Int) {
+                repeat(count) {
+                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40))
+                    restarted.capture(ShortArray(640) { amplitude.toShort() }, SystemClock.elapsedRealtime())
+                }
+            }
+            frames(5, 8000)
+            until { returning.audio.alertCount == 1 }
+            assertEquals(2, heard.size)
+            assertFalse(mic.forwarding)
+            frames(50, 0)
+            until { !returning.audio.report.active }
+            returning.select(SoundMode.AUTO)
+            until { restarted.audio.mode == SoundMode.AUTO }
+            frames(4, 33)
+            frames(5, 16000)
+            until { heard.size >= 3 }
+            assertEquals(33, heard[2].first().toInt())
+            assertTrue(returning.audio.expecting)
+            assertFalse(returning.watch.ringing)
+            returning.select(SoundMode.IDLE)
+            until { !mic.forwarding }
+            assertFalse(returning.audio.expecting)
             restarted.revoke()
             assertFalse(mic.forwarding)
             until { restarted.trusted.isEmpty() && subStore.read() == null }

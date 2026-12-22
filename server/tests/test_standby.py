@@ -338,15 +338,15 @@ class Tests(unittest.IsolatedAsyncioTestCase):
             await self.denied(ws)
         await self.ready()
 
-    async def paired_audio(self):
+    async def paired_audio(self, sound=""):
         ticket = self.db.issue()
         self.db.authenticate_owner(self.owner.key, ticket)
         self.db.trust(self.sub.key)
         mon, n = await self.open()
-        await send(mon, "auth", **self.owner.auth("monitor", n), audio="ima1")
+        await send(mon, "auth", **self.owner.auth("monitor", n), audio="ima1", sound=sound)
         self.session = (await read(mon, "ready"))["session"]
         sub, n = await self.open()
-        await send(sub, "auth", **self.sub.auth("subscriber", n), audio="ima1")
+        await send(sub, "auth", **self.sub.auth("subscriber", n), audio="ima1", sound=sound)
         self.assertEqual((await read(sub, "joined"))["audio"], "ima1")
         self.assertEqual((await read(mon, "joined"))["audio"], "ima1")
         self.permit = ""
@@ -463,3 +463,106 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         self.assertEqual(await read(sub, "revoked"), dict(type="revoked", nonce="", signature=sig))
         await self.denied(sub)
         await read(mon, "revoked")
+
+    async def sound_exchange(self, mon, sub, request="idle,0", report="-35,400,10,0,0,0,-96", listen=""):
+        n = nonce()
+        await send(sub, "probe", nonce=n, permit=self.permit, listen=listen, sound=request,
+                   signature=self.sub.sign("probe", self.session, n, self.permit, listen, request))
+        self.assertEqual((await read(mon, "probe"))["sound"], request)
+        self.permit = nonce()
+        source = Phone().key if listen else ""
+        await send(mon, "reply", nonce=n, permit=self.permit, source=source, mic="ok", sound=report,
+                   signature=self.owner.sign("reply", self.session, n, listen, "ok", self.permit,
+                                             source, request, report))
+        self.assertEqual((await read(sub, "reply"))["sound"], report)
+        return n
+
+    async def test_auto_requires_event_and_current_lease(self):
+        mon, sub = await self.paired_audio("gate1")
+        await self.sound_exchange(mon, sub)
+        n = await self.sound_exchange(mon, sub, "auto,0", listen=Phone().key)
+        frame = bytes(348)
+        await mon.send(frame)
+        for i, playing in (("1", 1), ("2", 0)):
+            report = f"-35,400,10,1,{playing},{playing},-96"
+            await send(mon, "sound", nonce=n, index=i, sound=report,
+                       signature=self.owner.sign("sound", self.session, n, i, report))
+            self.assertEqual((await read(sub, "sound"))["sound"], report)
+            await mon.send(frame)
+            if playing:
+                self.assertEqual(await asyncio.wait_for(sub.recv(), 1), frame)
+        await self.sound_exchange(mon, sub)
+
+    async def test_notification_and_meter_never_grant_audio(self):
+        mon, sub = await self.paired_audio("gate1")
+        await self.sound_exchange(mon, sub)
+        n = await self.sound_exchange(mon, sub, "notify,1,-46,200,2", "-46,200,2,0,0,0,-40")
+        report = "-46,200,2,1,1,0,-23"
+        await mon.send(bytes(348))
+        await send(mon, "sound", nonce=n, index="1", sound=report,
+                   signature=self.owner.sign("sound", self.session, n, "1", report))
+        self.assertEqual((await read(sub, "sound"))["sound"], report)
+        await mon.send(bytes(348))
+        await self.sound_exchange(mon, sub)
+
+    async def test_monitor_must_confirm_the_requested_mode(self):
+        mon, sub = await self.paired_audio("gate1")
+        n, token = nonce(), nonce()
+        await send(sub, "probe", nonce=n, permit="", listen="", sound="idle,0",
+                   signature=self.sub.sign("probe", self.session, n, "", "", "idle,0"))
+        await read(mon, "probe")
+        report = "-35,400,10,0,0,0,-96"
+        await send(mon, "reply", nonce=n, permit=token, source="", mic="ok", sound=report,
+                   signature=self.owner.sign("reply", self.session, n, "", "ok", token, "", "notify,0", report))
+        await self.denied(sub)
+
+    async def test_settings_need_explicit_signed_authorization(self):
+        mon, sub = await self.paired_audio("gate1")
+        await self.sound_exchange(mon, sub)
+        n = nonce()
+        await send(sub, "probe", nonce=n, permit=self.permit, listen="", sound="idle,1,-28,400,5",
+                   signature=self.sub.sign("probe", self.session, n, self.permit, "", "idle,1"))
+        await self.denied(sub)
+        await read(mon, "left")
+
+    async def test_no_voice_key_in_notification_mode(self):
+        mon, sub = await self.paired_audio("gate1")
+        await self.sound_exchange(mon, sub)
+        n, key = nonce(), Phone().key
+        await send(sub, "probe", nonce=n, permit=self.permit, listen=key, sound="notify,0",
+                   signature=self.sub.sign("probe", self.session, n, self.permit, key, "notify,0"))
+        await self.denied(sub)
+        await read(mon, "left")
+
+    async def test_auto_playback_requires_an_event_id(self):
+        mon, sub = await self.paired_audio("gate1")
+        await self.sound_exchange(mon, sub)
+        n = await self.sound_exchange(mon, sub, "auto,0", listen=Phone().key)
+        report = "-35,400,10,0,0,1,-96"
+        await send(mon, "sound", nonce=n, index="1", sound=report,
+                   signature=self.owner.sign("sound", self.session, n, "1", report))
+        await self.denied(sub)
+
+    async def test_meter_updates_leave_room_for_heartbeat_replies(self):
+        mon, sub = await self.paired_audio("gate1")
+        await self.sound_exchange(mon, sub)
+        for _ in range(8):
+            n = await self.sound_exchange(mon, sub, "idle,1")
+            for index in ("1", "2", "3", "4"):
+                report = "-35,400,10,0,0,0,-39"
+                await send(mon, "sound", nonce=n, index=index, sound=report,
+                           signature=self.owner.sign("sound", self.session, n, index, report))
+                self.assertEqual((await read(sub, "sound"))["index"], index)
+        await self.sound_exchange(mon, sub)
+
+    async def test_old_sound_updates_cannot_reopen_audio(self):
+        mon, sub = await self.paired_audio("gate1")
+        await self.sound_exchange(mon, sub)
+        key = Phone().key
+        old = await self.sound_exchange(mon, sub, "auto,0", listen=key)
+        await self.sound_exchange(mon, sub, "auto,0", listen=key)
+        report = "-35,400,10,1,1,1,-96"
+        await send(mon, "sound", nonce=old, index="1", sound=report,
+                   signature=self.owner.sign("sound", self.session, old, "1", report))
+        await mon.send(bytes(348))
+        await self.sound_exchange(mon, sub)

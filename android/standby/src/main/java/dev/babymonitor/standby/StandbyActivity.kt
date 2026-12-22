@@ -44,6 +44,7 @@ class StandbyActivity : Activity() {
     private val link get() = service?.link
     private var bound = false
     private var meter: ProgressBar? = null
+    private var soundDialog: AlertDialog? = null
     private val refreshMeter = object : Runnable {
         override fun run() {
             val view = meter ?: return
@@ -104,6 +105,8 @@ class StandbyActivity : Activity() {
 
     override fun onStop() {
         // The started foreground service keeps the link when the phone locks.
+        soundDialog?.dismiss()
+        soundDialog = null
         body.removeCallbacks(refreshMeter)
         service?.observer = null
         service = null
@@ -154,7 +157,7 @@ class StandbyActivity : Activity() {
             setCompoundDrawablesRelative(icon, null, null, null)
             compoundDrawablePadding = dp(12)
         }
-        text("v0.5   ·   Audio and loss alarm test", 14)
+        text("v0.6   ·   Sound detection test", 14)
         val message = note.ifEmpty { if (scan == null) service?.result.orEmpty() else "" }
         if (message.isNotEmpty()) text(message, 16, warm, 20)
         if (service?.starting == true) {
@@ -181,7 +184,7 @@ class StandbyActivity : Activity() {
                 action("Start standby", false) { begin(config, false) }
                 text("Standby tests the connection with the microphone off.", 14)
             } else {
-                text("Connect first, then tap Listen to hear the monitor.")
+                text("Connect first, then choose live audio, alerts or listening on sound.")
                 action(if (scan == null) "Connect" else "Request pairing") { begin(config, false) }
             }
             if (scan != null) action("Cancel", false) {
@@ -207,14 +210,35 @@ class StandbyActivity : Activity() {
             }
             refreshMeter.run()
         }
+        if (!monitor && live.watch.ringing) showAlarm(live)
         if (!monitor && live.connected) {
-            if (audio.available) {
-                action(if (audio.listening) "Stop listening" else "Listen") { live.toggleListening() }
-            } else text("Standby only · Use Start monitor on the bedroom phone for audio.", 14)
+            if (!audio.available) text("Standby only · Use Start monitor on the bedroom phone for audio.", 14)
+            else if (!audio.controls) action(if (audio.listening) "Stop listening" else "Listen") { live.toggleListening() }
+            else {
+                when (audio.mode) {
+                    SoundMode.IDLE -> {
+                        action("Listen") { live.select(SoundMode.LIVE) }
+                        action("Listen on sound", false) { live.select(SoundMode.AUTO) }
+                        action("Alert only", false) { live.select(SoundMode.NOTIFY) }
+                    }
+                    SoundMode.NOTIFY -> {
+                        text("One alert per event. Room audio stays on the monitor.", 14)
+                        action("Stop alerts") { live.select(SoundMode.IDLE) }
+                    }
+                    SoundMode.AUTO -> {
+                        text("Includes up to 5 seconds before the trigger. Switch to Listen for live audio.", 14)
+                        action("Stop listening on sound") { live.select(SoundMode.IDLE) }
+                    }
+                    SoundMode.LIVE -> action("Stop listening") { live.select(SoundMode.IDLE) }
+                }
+                text(if (audio.applying) "Waiting for monitor confirmation…" else audio.options.label(), 14)
+                action("Sound settings", false) { soundSettings(live) }
+            }
         }
-        if (!monitor && (live.connected || live.watch.armed || live.watch.testing)) {
+        if (!monitor && !live.watch.ringing && (live.connected || live.watch.armed || live.watch.testing)) {
             showAlarm(live)
         }
+        if (monitor && audio.input != null) text(audio.options.label(), 14)
         if (monitor && audio.input == null) text("Standby · Microphone off", 15)
         if (monitor && audio.input != null && live.connected && !audio.available)
             text("Standby connection only · Check the Pi and subscriber versions.", 14, warm)
@@ -254,6 +278,77 @@ class StandbyActivity : Activity() {
         action(if (audio.input != null) "Stop monitor" else if (monitor) "Stop standby" else "Disconnect", false) { live.stop() }
         text("Verified while screen off · ${service?.screenOffProofs ?: 0}", 14)
         text("Reconnect attempts · ${live.reconnects}", 14)
+    }
+
+    private fun soundSettings(current: Link) {
+        val value = current.audio.options
+        val form = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(20), dp(12), dp(20), dp(4))
+        }
+        fun label(title: String) = TextView(this).apply {
+            text = title
+            setPadding(0, dp(8), 0, dp(4))
+            form.addView(this)
+        }
+        val reading = label("Checking room level…")
+        val bar = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
+            max = 60
+            form.addView(this, LinearLayout.LayoutParams(-1, dp(16)))
+        }
+        val limit = label("Trigger above ${value.threshold} dBFS")
+        val threshold = SeekBar(this).apply {
+            max = 55
+            progress = value.threshold + 60
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(view: SeekBar, progress: Int, user: Boolean) {
+                    limit.text = "Trigger above ${progress - 60} dBFS"
+                }
+                override fun onStartTrackingTouch(view: SeekBar) {}
+                override fun onStopTrackingTouch(view: SeekBar) {}
+            })
+            form.addView(this, LinearLayout.LayoutParams(-1, dp(44)))
+        }
+        label("Move left to pick up quieter sounds.")
+        fun select(labels: List<String>, index: Int) = Spinner(this).apply {
+            adapter = ArrayAdapter(this@StandbyActivity, android.R.layout.simple_spinner_dropdown_item, labels)
+            setSelection(index)
+            form.addView(this, LinearLayout.LayoutParams(-1, dp(50)))
+        }
+        val times = SoundOptions.durations
+        val tails = SoundOptions.tails
+        val minimum = select(times.map { "Trigger after ${it / 1000.0} seconds" }, times.indexOf(value.minimum))
+        val quiet = select(tails.map { "End after $it seconds of quiet" }, tails.indexOf(value.quiet))
+        val refresh = object : Runnable {
+            override fun run() {
+                if (link !== current || !current.connected || !current.audio.controls) {
+                    bar.progress = 0
+                    soundDialog?.dismiss()
+                    return
+                }
+                val level = current.audio.report.level
+                bar.progress = level + 60
+                reading.text = if (level == -96) "Waiting for level…" else "Room peak · $level dBFS"
+                bar.postDelayed(this, 250)
+            }
+        }
+        current.settings(true)
+        var applied = false
+        soundDialog = AlertDialog.Builder(this).setTitle("Sound settings")
+            .setView(ScrollView(this).apply { addView(form) })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton("Apply") { _, _ ->
+                if (link === current && current.connected) {
+                    applied = true
+                    current.settings(false, SoundOptions(threshold.progress - 60,
+                        times[minimum.selectedItemPosition], tails[quiet.selectedItemPosition]))
+                }
+            }.setOnDismissListener {
+                bar.removeCallbacks(refresh)
+                soundDialog = null
+                if (!applied) current.settings(false)
+            }.show()
+        bar.post(refresh)
     }
 
     private fun showAlarm(current: Link) {

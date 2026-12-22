@@ -38,6 +38,7 @@ class StandbyService : Service() {
     private var incident = 0L
     private var nextPulse = 0L
     private var nextCheck = 0L
+    private var lastSoundAlert = 0
     private var previousAlarm = ""
     internal var settings = ""
         private set
@@ -68,6 +69,7 @@ class StandbyService : Service() {
         alarmProblem = ""
         alarmHistory = ""
         previousAlarm = ""
+        lastSoundAlert = 0
         nextCheck = 0L
         screenOffProofs = 0
         pending = Link(config, ticket, id, store, ::publish, ::finish, transport,
@@ -176,6 +178,15 @@ class StandbyService : Service() {
             incident = 0L
             main.removeCallbacks(endPulse)
             player.stop()
+        }
+        // Sound alerts are a single pulse per event. A loss alarm always has priority.
+        if (current.audio.alertCount != lastSoundAlert) {
+            lastSoundAlert = current.audio.alertCount
+            if (current.audio.mode == SoundMode.NOTIFY && !watch.ringing && !watch.testing) {
+                alarmProblem = player.play(watch.options)
+                main.removeCallbacks(endPulse)
+                main.postDelayed(endPulse, 1100)
+            }
         }
         val state = listOf(watch.summary(), alarmProblem, settings, alarmHistory).joinToString()
         if (previousAlarm == state) return false

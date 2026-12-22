@@ -53,6 +53,7 @@ function terminal(message) {
 const failures = {
   ended: "Monitor stopped.",
   away: "The phone is offline. Try Connect once the monitor is running.",
+  unavailable: "Sound detection is unavailable. Check the monitor and reconnect.",
   changed: "The monitor started a different session. Select Connect to join it.",
   revoked: "The monitor revoked this browser’s access.",
   invalid: "Couldn’t verify the monitor. Check the pairing on your phone.",
@@ -76,6 +77,8 @@ function connect(device, ticket = "") {
   const current = ++generation;
   let longest = 0;
   alarmPanel(null);
+  el("tuning").open = false;
+  el("confirmation").textContent = "";
   el("delay").value = "15";
   el("audio").hidden = true;
   el("gap").textContent = "—";
@@ -112,6 +115,7 @@ function connect(device, ticket = "") {
     } else if (state === "alarmError") {
       notice("Couldn’t start the alarm. Check this tab’s sound settings.");
     } else if (state === "unconfirmed") {
+      el("tuning").open = false;
       document.body.dataset.panel = "interrupted";
       el("audio").hidden = true;
       el("status").textContent = "Disconnected";
@@ -127,18 +131,18 @@ function connect(device, ticket = "") {
         el("detail").textContent = "Standby only. For audio, use Start monitor on the phone and check the Pi update.";
         return;
       }
-      const { enabled, warning, label, level } = value;
+      const { warning, label, level } = value;
       if (warning !== document.body.classList.contains("sound-warning")) {
         document.body.classList.toggle("sound-warning", warning);
         el("title").textContent = warning ? "Check audio" : "Monitor connected";
         el("detail").textContent = warning ? "The phone is still replying." : "Keep this tab visible and your device awake.";
       }
       if (el("mic").textContent !== label) el("mic").textContent = label;
-      const button = enabled ? "Stop listening" : "Listen";
-      if (el("listen").textContent !== button) el("listen").textContent = button;
-      el("level").hidden = !enabled || warning;
+      soundPanel(value.sound);
+      el("level").hidden = !value.sound.expecting || warning;
       el("level").value = Math.max(0, 60 + 20 * Math.log10(Math.max(.001, level)));
     } else if (state === "retrying") {
+      el("tuning").open = false;
       el("audio").hidden = true;
       document.body.dataset.panel = "retrying";
       el("loss").hidden = !link?.alarm.armed;
@@ -152,6 +156,7 @@ function connect(device, ticket = "") {
       el("age").textContent = value < 1000 ? "Just now" : Math.floor(value / 1000) + " s ago";
       if (value >= warningMs && document.body.dataset.panel === "metrics") {
         el("audio").hidden = true;
+        el("tuning").open = false;
         document.body.dataset.panel = "stale";
         el("loss").hidden = !link?.alarm.armed;
         el("status").textContent = "Delayed";
@@ -222,11 +227,69 @@ el("arm").onclick = async () => {
   finally { el("arm").disabled = false; }
 };
 el("silence").onclick = () => link?.acknowledge();
-el("listen").onclick = async () => {
-  notice();
-  el("listen").disabled = true;
-  try { await link?.toggleListening(); }
-  finally { el("listen").disabled = false; }
+const modes = [
+  ["listen", "live", "Listen", "Stop listening"],
+  ["automatic", "auto", "Listen on sound", "Stop auto"],
+  ["notify", "notify", "Alert only", "Stop alerts"],
+];
+
+function setText(id, text) {
+  if (el(id).textContent !== text) el(id).textContent = text;
+}
+
+function soundPanel(sound) {
+  for (const [id, mode, start, stop] of modes) {
+    const active = sound.mode === mode;
+    el(id).hidden = mode !== "live" && !sound.enabled;
+    el(id).classList.toggle("outline", !active && (mode !== "live" || sound.mode !== "idle"));
+    el(id).setAttribute("aria-pressed", String(active));
+    setText(id, active ? stop : start);
+  }
+  el("tuning").hidden = !sound.enabled;
+  const note = sound.mode === "notify" ? "One chime per event. Room audio stays on the phone." :
+    sound.mode === "auto" ? "Playback includes up to 5 seconds before the trigger." : "";
+  el("mode-note").hidden = !note;
+  setText("mode-note", note);
+  if (!sound.enabled) return;
+  const [threshold, duration, quiet] = sound.options;
+  setText("applied", threshold + " dBFS · " + duration / 1000 + " s · " + quiet + " s");
+  if (el("tuning").open) {
+    el("room").value = sound.level;
+    setText("room-peak", sound.level === -96 ? "Waiting for level…" :
+      "Room peak " + sound.level + " dBFS · Slide left for quieter sounds");
+    if (sound.pending) setText("confirmation", "Waiting for the monitor…");
+    else if (el("confirmation").textContent === "Waiting for the monitor…")
+      setText("confirmation", "Applied on the monitor");
+  }
+}
+
+for (const [id, mode] of modes) {
+  el(id).onclick = async () => {
+    notice();
+    for (const [target] of modes) el(target).disabled = true;
+    try { await link?.choose(mode); }
+    finally { for (const [target] of modes) el(target).disabled = false; }
+  };
+}
+el("tuning").ontoggle = () => {
+  if (!link?.sound.enabled) return;
+  if (el("tuning").open) {
+    const [threshold, duration, quiet] = link.sound.pending || link.sound.options;
+    el("threshold").value = threshold;
+    el("duration").value = duration;
+    el("quiet").value = quiet;
+    el("threshold").oninput();
+  }
+  link.configure(el("tuning").open);
+};
+el("threshold").oninput = () => {
+  setText("threshold-value", el("threshold").value + " dBFS");
+  setText("confirmation", "");
+};
+el("duration").onchange = el("quiet").onchange = () => setText("confirmation", "");
+el("apply-sound").onclick = () => {
+  const values = ["threshold", "duration", "quiet"].map(id => Number(el(id).value));
+  link?.configure(true, values);
 };
 el("connect").onclick = () => connect(saved);
 el("forget").onclick = async () => {
@@ -241,6 +304,7 @@ el("forget").onclick = async () => {
 };
 el("cancel").onclick = () => link ? link.close() : home();
 document.addEventListener("visibilitychange", () => {
+  if (document.hidden) el("tuning").open = false;
   if (document.hidden && stopCamera) home("Scan cancelled when you left this tab.");
   if (!document.hidden) link?.tick();
 });

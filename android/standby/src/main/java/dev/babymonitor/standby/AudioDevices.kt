@@ -12,7 +12,7 @@ import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
-import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlin.concurrent.thread
 import kotlin.math.abs
 import kotlin.math.log10
@@ -46,22 +46,18 @@ internal interface Input {
 internal class LocalMic(context: Context) : Input {
     private val audio = context.getSystemService(AudioManager::class.java)
     private val main = Handler(Looper.getMainLooper())
-    private val pending = AtomicBoolean()
+    private val pending = AtomicInteger()
     @Volatile private var closed = false
     @Volatile private var state = "starting"
     @Volatile private var last = SystemClock.elapsedRealtime()
-    @Volatile private var enabledAt = Long.MAX_VALUE
-    override var forwarding: Boolean
-        get() = enabledAt != Long.MAX_VALUE
-        set(value) {
-            if (value != forwarding) enabledAt = if (value) SystemClock.elapsedRealtime() else Long.MAX_VALUE
-        }
+    @Volatile private var processed = last
+    override var forwarding = false
     @Volatile override var level = -96
         private set
 
     override fun health(): String = when {
         closed || state == "error" -> "error"
-        SystemClock.elapsedRealtime() - last > 1500 -> "stalled"
+        SystemClock.elapsedRealtime() - minOf(last, processed) > 1500 -> "stalled"
         else -> state
     }
 
@@ -102,12 +98,18 @@ internal class LocalMic(context: Context) : Input {
                     }
                     last = at
                     level = peakDb(pcm)
-                    // Discard the partial block when a listener first turns audio on.
-                    if (enabledAt <= at - 40 && state in liveStates && pending.compareAndSet(false, true)) {
-                        val copy = pcm.copyOf()
+                    // Keep monitoring the input through a network handoff. Never
+                    // build a stale backlog if the main thread is briefly busy.
+                    if (pending.get() < 4) {
+                        pending.incrementAndGet()
+                        val copy = if (state in liveStates) pcm.copyOf() else ShortArray(pcm.size)
                         main.post {
-                            try { if (!closed && forwarding) frame(copy, at) }
-                            finally { copy.fill(0); pending.set(false) }
+                            try {
+                                if (!closed) {
+                                    frame(copy, at)
+                                    processed = at
+                                }
+                            } finally { copy.fill(0); pending.decrementAndGet() }
                         }
                     }
                     filled = 0

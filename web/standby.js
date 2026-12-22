@@ -1,5 +1,6 @@
 import { encode, decode, message, requireValid } from "./wire.js";
 import { Listener, micStates } from "./audio.js";
+import { Sound } from "./sound.js";
 import { LossAlarm } from "./alarm.js";
 
 const algorithm = { name: "ECDSA", namedCurve: "P-256" };
@@ -75,13 +76,14 @@ export class Link {
     this.update = update;
     this.retries = 0;
     this.listener = new Listener();
+    this.sound = new Sound();
     this.alarm = new LossAlarm();
     this.open(ticket);
     this.timer = setInterval(() => this.tick(), 250);
   }
 
   open(ticket) {
-    this.attempt = new Attempt(this.device, ticket, this.session, this.listener, (state, value) => {
+    this.attempt = new Attempt(this.device, ticket, this.session, this.listener, this.sound, (state, value) => {
       if (state === "connected") {
         this.session = this.attempt.binding;
         if (this.lastReply) this.update("age", this.attempt.proof - this.lastReply);
@@ -95,6 +97,7 @@ export class Link {
   finish(reason) {
     const confirmed = this.attempt?.confirmed;
     this.attempt = null;
+    this.sound.meter = false;
     this.listener.clear();
     if (this.session && ["timeout", "lost", "away"].includes(reason)) {
       this.retryAt = Date.now() + this.backoff;
@@ -102,6 +105,7 @@ export class Link {
       this.update("retrying", this.retries);
       return;
     }
+    this.sound.stop();
     if (this.alarm.armed && reason !== "disconnected" && !confirmed) {
       this.terminal = true;
       this.listener.stop();
@@ -141,9 +145,9 @@ export class Link {
 
   observeAlarm(now) {
     if (!this.alarm.armed) return;
-    const { last, key } = this.listener;
+    const { last } = this.listener;
     this.update("alarm", this.alarm.observe(now, this.attempt?.proof, this.attempt?.mic,
-      !!key, last, this.terminal));
+      this.sound.expecting, last, this.terminal));
   }
 
   acknowledge() {
@@ -151,18 +155,27 @@ export class Link {
     this.observeAlarm(Date.now());
   }
 
-  async toggleListening() {
-    if (this.listener.key) this.listener.stop();
-    else {
-      if (!this.attempt?.mic || this.closed) return;
-      try {
-        await this.listener.start();
-      } catch {
-        this.listener.stop();
-        if (!this.closed) this.update("playbackError");
-        return;
-      }
-    }
+  async choose(mode) {
+    if (this.closed || !this.attempt?.mic || this.changing) return;
+    this.changing = true;
+    try {
+      await this.sound.select(this.sound.mode === mode ? "idle" : mode, this.listener);
+    } catch {
+      this.listener.stop();
+      this.sound.stop();
+      if (!this.closed) this.update("playbackError");
+    } finally { this.changing = false; }
+    this.refresh();
+  }
+
+  configure(meter, options) {
+    if (!this.sound.enabled || this.closed) return;
+    this.sound.meter = meter;
+    if (options) this.sound.pending = options;
+    this.refresh();
+  }
+
+  refresh() {
     const attempt = this.attempt;
     if (attempt?.mic && !attempt.pending) attempt.probe().catch(() => attempt.close("lost"));
     this.tick();
@@ -174,7 +187,7 @@ export class Link {
     if (this.lastReply) this.update("age", Math.max(0, now - this.lastReply));
     this.observeAlarm(now);
     if (this.terminal) return;
-    if (this.attempt?.mic) this.update("audio", this.listener.status(this.attempt.mic));
+    if (this.attempt?.mic) this.update("audio", this.sound.status(this.listener, this.attempt.mic));
     if (this.attempt) return this.attempt.tick(now);
     if (now < this.retryAt) return;
     this.update("retrying", ++this.retries);
@@ -189,11 +202,12 @@ export class Link {
 // Keep asynchronous Web Crypto operations in wire order. A closed attempt
 // cannot publish status or send messages after a later attempt starts.
 class Attempt {
-  constructor(device, ticket, expectedSession, listener, update, finish) {
+  constructor(device, ticket, expectedSession, listener, sound, update, finish) {
     this.device = device;
     this.ticket = ticket;
     this.expectedSession = expectedSession;
     this.listener = listener;
+    this.sound = sound;
     this.permit = "";
     this.update = update;
     this.finish = finish;
@@ -207,7 +221,8 @@ class Attempt {
         if (this.closed) return;
         if (event.data instanceof ArrayBuffer) {
           requireValid(this.state === "joined" && this.audio);
-          return this.listener.play(event.data);
+          if (this.sound.expecting) return this.listener.play(event.data);
+          return;
         }
         requireValid(typeof event.data === "string" && event.data.length <= 2048);
         return this.receive(JSON.parse(event.data));
@@ -239,7 +254,7 @@ class Attempt {
       const ticket = this.ticket;
       this.ticket = "";
       this.state = ticket ? "pairing" : "returning";
-      const auth = { role: "subscriber", key: this.device.key, ticket, audio: "ima1" };
+      const auth = { role: "subscriber", key: this.device.key, ticket, audio: "ima1", sound: "gate1" };
       if (this.expectedSession) auth.resume = "1";
       return this.send("auth", auth, "subscriber", msg.nonce, ticket);
     }
@@ -256,7 +271,11 @@ class Attempt {
       if (this.expectedSession && !canResume(this.expectedSession, this.binding)) return this.close("changed");
       this.session = msg.session;
       this.audio = msg.audio === "ima1";
+      const controls = this.audio && msg.sound === "gate1";
+      if (this.expectedSession && !controls && ["notify", "auto"].includes(this.sound.mode))
+        return this.close("unavailable");
       if (!this.audio) this.listener.stop();
+      this.sound.joined(controls, this.listener);
       this.state = "joined";
       this.deadline = Date.now() + 10000;
       if (!this.expectedSession) this.update("verifying");
@@ -272,6 +291,19 @@ class Attempt {
       }
       return this.close(msg.type);
     }
+    if (msg.type === "sound") {
+      requireValid(this.sound.enabled && this.answered && msg.nonce === this.answered &&
+        msg.index === String(this.progress + 1));
+      requireValid(await crypto.subtle.verify(signing, this.device.monitor, decode(msg.signature, 64),
+        message("sound", this.session, msg.nonce, msg.index, msg.sound)));
+      if (this.closed) return;
+      this.progress++;
+      if (this.proof && Date.now() - this.proof < warningMs) {
+        this.sound.receive(this.listener, msg.sound, this.granted);
+        this.update("audio", this.sound.status(this.listener, this.mic));
+      }
+      return;
+    }
     requireValid(msg.type === "reply" && this.pending && msg.nonce === this.pending);
     const fields = [];
     if (this.audio) {
@@ -282,12 +314,15 @@ class Attempt {
         decode(msg.source, 91);
       }
       fields.push(this.requested, msg.mic, msg.permit, msg.source);
+      if (this.sound.enabled) fields.push(this.offered, msg.sound);
     }
     const valid = await crypto.subtle.verify(signing, this.device.monitor, decode(msg.signature, 64),
       message("reply", this.session, this.pending, ...fields));
     if (this.closed) return;
     requireValid(valid);
     this.answered = this.pending;
+    this.granted = this.offered;
+    this.progress = 0;
     if (this.audio) this.permit = msg.permit;
     const now = Date.now();
     if (now < this.sent || now >= this.deadline) return this.close("timeout");
@@ -301,13 +336,15 @@ class Attempt {
       await this.listener.accept(this.session, this.pending, this.requested, msg.source, this.sent);
       if (this.closed) return;
       this.mic = msg.mic;
+      if (this.sound.enabled) this.sound.receive(this.listener, msg.sound, this.granted);
     }
     this.pending = null;
     this.proof = now;
     this.deadline = now + 12000;
     this.update("connected", now - this.sent);
-    this.update("audio", this.audio ? this.listener.status(this.mic) : null);
-    if (this.audio && this.requested !== this.listener.key) return this.probe();
+    this.update("audio", this.audio ? this.sound.status(this.listener, this.mic) : null);
+    if (this.audio && (this.requested !== this.listener.key || this.sound.needsUpdate(this.granted)))
+      return this.probe();
   }
 
   probe() {
@@ -319,7 +356,12 @@ class Attempt {
       this.requested = this.permit ? this.listener.key : "";
       data.permit = this.permit;
       data.listen = this.requested;
-      return this.send("probe", data, this.session, this.pending, this.permit, this.requested);
+      const extra = [];
+      if (this.sound.enabled) {
+        this.offered = data.sound = this.sound.request(this.permit);
+        extra.push(this.offered);
+      }
+      return this.send("probe", data, this.session, this.pending, this.permit, this.requested, ...extra);
     }
     return this.send("probe", data, this.session, this.pending);
   }

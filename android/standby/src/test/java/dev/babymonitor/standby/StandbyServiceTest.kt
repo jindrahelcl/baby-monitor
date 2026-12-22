@@ -320,6 +320,52 @@ class StandbyServiceTest {
         return service.link!!
     }
 
+    @Test fun soundAlertsWhileLockedPulseOncePerEventWithoutStartingPlayback() {
+        val controller = Robolectric.buildService(StandbyService::class.java).create()
+        val service = controller.get()
+        val alarm = Alarm()
+        service.start(Config(SUB, config.host, owner.key), "", subscriber, transport, alarmOutput = alarm)
+        service.onStartCommand(shadowOf(service.application).nextStartedService, 0, 1)
+        val socket = sockets.single()
+        val channel = nonce()
+        socket.receive("challenge", "nonce" to nonce())
+        socket.receive("joined", "key" to owner.key, "session" to channel, "audio" to AUDIO, "sound" to SOUND)
+        val link = service.link!!
+        fun reply(request: String): String {
+            val probe = socket.sent.last()
+            assertEquals(request, probe.getString("sound"))
+            assertEquals("", probe.getString("listen"))
+            val n = probe.getString("nonce")
+            val permit = nonce()
+            val report = "-35,400,10,0,0,0,-96"
+            socket.receive("reply", "nonce" to n, "permit" to permit, "mic" to "ok", "source" to "",
+                "sound" to report, "signature" to owner.sign("reply", channel, n, "", "ok", permit, "", request, report))
+            return n
+        }
+        reply("idle,0")
+        link.select(SoundMode.NOTIFY)
+        val n = reply("notify,0")
+        shadowOf(service.getSystemService(PowerManager::class.java)!!).setIsInteractive(false)
+        fun event(index: String, state: String) {
+            val report = "-35,400,10,$state,0,-96"
+            socket.receive("sound", "nonce" to n, "index" to index, "sound" to report,
+                "signature" to owner.sign("sound", channel, n, index, report))
+        }
+        event("1", "1,1")
+        event("2", "1,1")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(1200))
+        assertEquals(1, alarm.pulses)
+        assertFalse(alarm.playing)
+        event("3", "1,0")
+        event("4", "2,1")
+        shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(500))
+        assertEquals(2, alarm.pulses)
+        assertFalse(link.audio.listening)
+        assertFalse(link.watch.ringing)
+        link.stop()
+        controller.destroy()
+    }
+
     @Test fun subscriberAlarmRepeatsWhileLockedAndRearmsAfterVerifiedRecovery() {
         val controller = Robolectric.buildService(StandbyService::class.java).create()
         val service = controller.get()

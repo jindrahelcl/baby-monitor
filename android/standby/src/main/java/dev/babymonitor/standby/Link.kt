@@ -74,7 +74,7 @@ internal class Link(
 
     fun sampleAlarm(now: Long = SystemClock.elapsedRealtime()) {
         if (!isMonitor) watch.observe(now, lastProof.takeIf { connected }, audio.health,
-            audio.listening, audio.lastSound, terminal)
+            audio.expecting, audio.lastSound, terminal)
     }
 
     fun armAlarm(): Boolean {
@@ -123,11 +123,18 @@ internal class Link(
     }
 
     fun capture(samples: ShortArray, at: Long) {
-        val ws = socket ?: return
-        if (!isMonitor || !connected || !audio.available || ws.queueSize() >= FRAME_BYTES * 5) return
+        if (!running || !isMonitor) return
         try {
-            val frame = audio.capture(samples, at) ?: return
-            if (!ws.send(frame.toByteString())) lost("Connection lost.")
+            val previous = audio.input?.forwarding
+            val frame = audio.capture(samples, at)
+            val ws = socket ?: return
+            if (!connected || !audio.available) return
+            audio.event(id, session, answered)?.let {
+                if (!send("sound", *it)) return
+            }
+            if (previous != audio.input?.forwarding) publishAudio()
+            if (frame != null && ws.queueSize() < FRAME_BYTES * 5 &&
+                !ws.send(frame.toByteString())) lost("Connection lost.")
         } catch (_: Exception) {
             end("Audio transmission failed. Restart on this phone.")
         }
@@ -148,10 +155,16 @@ internal class Link(
         }
     }
 
-    fun toggleListening() {
+    fun toggleListening() = select(if (audio.listening) SoundMode.IDLE else SoundMode.LIVE)
+    fun select(mode: SoundMode) = changeAudio { audio.select(mode) }
+    fun settings(meter: Boolean, options: SoundOptions? = null) {
+        if (audio.controls) changeAudio { audio.settings(meter, options) }
+    }
+
+    private fun changeAudio(change: () -> Unit) {
         if (isMonitor || !connected || !audio.available) return
         try {
-            audio.toggle()
+            change()
             if (pendingNonce.isEmpty()) probe()
             update()
         } catch (_: Exception) {
@@ -168,7 +181,7 @@ internal class Link(
                 val message = JSONObject(text)
                 process(message)
                 if (socket != null) {
-                    if (status != previous || message.getString("type") !in listOf("probe", "reply")) {
+                    if (status != previous || message.getString("type") !in listOf("probe", "reply", "sound")) {
                         description = audio.describe()
                         update()
                     } else publishAudio()
@@ -195,7 +208,7 @@ internal class Link(
             } else if (!isMonitor && mayRetry && binding != null) {
                 arrayOf("resume" to "1")
             } else emptyArray()
-            val media = if (!isMonitor || audio.input != null) arrayOf("audio" to AUDIO) else emptyArray()
+            val media = if (!isMonitor || audio.input != null) arrayOf("audio" to AUDIO, "sound" to SOUND) else emptyArray()
             if (!send("auth", "role" to config.role, "key" to id.key, "ticket" to credential,
                 "signature" to id.sign("auth", config.role, n, credential), *continuity, *media)) return
             status = "Verifying device…"
@@ -246,7 +259,7 @@ internal class Link(
                 clearInvite()
                 trusted = key
                 answered = ""
-                audio.joined(audio.input != null && msg.optString("audio") == AUDIO)
+                audio.joined(audio.input != null && msg.optString("audio") == AUDIO, msg.optString("sound") == SOUND)
                 connected = true
                 lastProof = 0L
                 status = "Verifying subscriber…"
@@ -257,6 +270,7 @@ internal class Link(
                 check(connected && trusted == store.trusted)
                 val n = checkedNonce(msg.getString("nonce"))
                 require(n !in recent)
+                val options = audio.options
                 val reply = if (audio.available) audio.respond(msg, trusted, id, session, n)
                 else {
                     Identity.verify(trusted, msg.getString("signature"), "probe", session, n)
@@ -269,6 +283,7 @@ internal class Link(
                 proof()
                 lastProof = SystemClock.elapsedRealtime()
                 status = "Subscriber authenticated"
+                if (options != audio.options) update()
             }
             "left" -> {
                 audio.reset()
@@ -299,8 +314,12 @@ internal class Link(
                 session = checkedNonce(msg.getString("session"))
                 val next = MonitorBinding.read(msg, config.owner, session)
                 binding?.let { if (next?.resumes(it) != true) return end("Monitor restarted. Connect again.") }
+                val enabled = msg.optString("audio") == AUDIO
+                val sound = msg.optString("sound") == SOUND
+                if (binding != null && audio.mode.events && !(enabled && sound))
+                    return end("Sound detection unavailable. Check the monitor and reconnect.")
                 binding = next
-                audio.joined(msg.optString("audio") == AUDIO)
+                audio.joined(enabled, sound)
                 inviteExpiry = 0L
                 status = "Verifying monitor…"
                 probe()
@@ -308,6 +327,8 @@ internal class Link(
             "reply" -> {
                 val n = checkedNonce(msg.getString("nonce"))
                 require(n == pendingNonce)
+                val before = audio.options
+                val applying = audio.applying
                 if (audio.available) audio.accept(msg, config.owner, session, n, lastProbe)
                 else Identity.verify(config.owner, msg.getString("signature"), "reply", session, n)
                 if (SystemClock.elapsedRealtime() - lastProbe >= LEASE_MS) return lost("Late monitor reply.")
@@ -321,7 +342,13 @@ internal class Link(
                 status = "Monitor authenticated"
                 mayRetry = binding != null
                 delaySeconds = 1
+                if (applying || before != audio.options) update()
                 if (audio.available && audio.changed) probe()
+            }
+            "sound" -> {
+                check(connected)
+                audio.acceptEvent(msg, config.owner, session, answered)
+                sampleAlarm()
             }
             "revoked", "ended" -> {
                 check(ready)
