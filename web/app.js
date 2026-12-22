@@ -1,4 +1,4 @@
-import { invitation, Link, preferences, warningMs } from "./standby.js";
+import { controls, invitation, Link, preferences, release, warningMs } from "./standby.js";
 import { scan } from "./scanner.js";
 import { hideVideo, showFrame, videoPanel } from "./viewer.js";
 
@@ -6,6 +6,48 @@ const el = id => document.getElementById(id);
 const lens = document.querySelector(".lens");
 let storage, saved, link, stopCamera;
 let generation = 0;
+let prefs = controls();
+el("version").textContent = release;
+
+function remember(change) {
+  prefs = controls({ ...prefs, ...change });
+  if (saved) storage.remember(prefs).catch(() => notice("Couldn’t save preferences on this browser."));
+}
+
+function nameLabel() {
+  setText("label", prefs.name || "Browser subscriber");
+  el("monitor-name").value = prefs.name;
+}
+el("save-name").onclick = () => {
+  remember({ name: el("monitor-name").value });
+  nameLabel();
+  el("manage").open = false;
+};
+el("monitor-name").onkeydown = event => {
+  if (event.key === "Enter") el("save-name").click();
+};
+
+function volume(value) {
+  el("volume").value = value;
+  setText("volume-value", value + "%");
+  link?.listener.setVolume(value);
+}
+el("volume").oninput = () => {
+  const value = Number(el("volume").value);
+  volume(value);
+  remember({ volume: value });
+};
+
+for (const id of ["delay", "power-alert", "recovery-alert"]) {
+  el(id).onchange = () => remember({
+    delay: Number(el("delay").value), power: el("power-alert").checked, recovery: el("recovery-alert").checked,
+  });
+}
+function debugPanel() {
+  const details = el("connection");
+  details.open = location.hash === "#debug";
+}
+window.addEventListener("hashchange", debugPanel);
 
 el("host").textContent = location.host;
 el("command").textContent = "sudo -u baby-monitor timeout 2 head -n1 /var/lib/baby-monitor/invitation";
@@ -32,6 +74,14 @@ function view(panel, status, title, detail, cancel = "") {
 
 function home(message) {
   generation++;
+  if (!saved) {
+    prefs = controls();
+    el("session-report").hidden = true;
+    setText("session-totals", "");
+  }
+  el("manage").open = false;
+  el("versions").hidden = true;
+  nameLabel();
   stopCamera?.();
   stopCamera = null;
   if (saved) {
@@ -53,6 +103,7 @@ function terminal(message) {
 }
 
 const failures = {
+  incompatible: "Incompatible Pi version. Update the Pi and refresh this tab.",
   ended: "Monitor stopped.",
   away: "The phone is offline. Try Connect once the monitor is running.",
   unavailable: "Sound detection is unavailable. Check the monitor and reconnect.",
@@ -84,12 +135,19 @@ function connect(device, ticket = "") {
   el("session-report").open = false;
   el("alarm-choices").open = false;
   el("power-choice").hidden = el("monitor-power").hidden = true;
-  el("power-alert").checked = true;
-  el("recovery-alert").checked = false;
+  el("power-alert").checked = prefs.power;
+  el("recovery-alert").checked = prefs.recovery;
+  el("versions").hidden = true;
+  el("audio-debug").hidden = true;
+  debugPanel();
+  // Move the preferred action only between sessions, never under a pointer.
+  const row = document.querySelector(".modes");
+  for (const [id] of modes) row.append(el(id));
+  row.prepend(el(modes.find(([, mode]) => mode === prefs.mode)[0]));
   alarmPanel(null);
   el("tuning").open = false;
   el("confirmation").textContent = "";
-  el("delay").value = "15";
+  el("delay").value = prefs.delay;
   el("audio").hidden = true;
   el("gap").textContent = "—";
   el("retries").textContent = "0";
@@ -103,7 +161,10 @@ function connect(device, ticket = "") {
       if (state === "frame") value?.close();
       return;
     }
-    if (state === "report") {
+    if (state === "versions") {
+      el("versions").hidden = !value;
+      setText("versions", value);
+    } else if (state === "report") {
       el("session-report").hidden = false;
       setText("session-totals", value);
     } else if (state === "power") {
@@ -145,7 +206,7 @@ function connect(device, ticket = "") {
       el("audio").hidden = true;
       el("status").textContent = "Disconnected";
       el("title").textContent = "Check the monitor";
-      el("detail").textContent = "The session ended without confirmation. Disconnect and check the phone.";
+      el("detail").textContent = failures[value] || "The session ended without confirmation. Disconnect and check the phone.";
       el("rtt").textContent = "—";
     } else if (state === "playbackError") {
       notice("Couldn’t open audio. Check this tab’s sound settings and try Listen again.");
@@ -170,7 +231,7 @@ function connect(device, ticket = "") {
         el("detail").textContent = warning ? "The phone is still replying." : "Keep this tab visible and your device awake.";
       }
       if (el("mic").textContent !== label) el("mic").textContent = label;
-      const debug = link.listener.diagnostics(location.hash === "#debug" && value.sound.mode === "live");
+      const debug = link.listener.diagnostics(el("connection").open && value.sound.mode === "live");
       el("audio-debug").hidden = !debug;
       setText("audio-debug", debug);
       soundPanel(value.sound);
@@ -217,6 +278,7 @@ function connect(device, ticket = "") {
   }
   try {
     link = new Link(device, ticket, update);
+    volume(prefs.volume);
   } catch {
     home(failures.lost);
   }
@@ -281,10 +343,12 @@ function setText(id, text) {
 }
 
 function soundPanel(sound) {
+  const preferred = sound.enabled ? prefs.mode : "live";
+  el("volume-row").hidden = !["live", "auto"].includes(sound.mode);
   for (const [id, mode, start, stop] of modes) {
     const active = sound.mode === mode;
     el(id).hidden = mode !== "live" && !sound.enabled;
-    el(id).classList.toggle("outline", !active && (mode !== "live" || sound.mode !== "idle"));
+    el(id).classList.toggle("outline", !active && (mode !== preferred || sound.mode !== "idle"));
     el(id).setAttribute("aria-pressed", String(active));
     setText(id, active ? stop : start);
   }
@@ -310,7 +374,11 @@ for (const [id, mode] of modes) {
   el(id).onclick = async () => {
     notice();
     for (const [target] of modes) el(target).disabled = true;
-    try { await link?.choose(mode); }
+    try {
+      const current = link;
+      await current?.choose(mode);
+      if (current && current === link && current.sound.mode === mode) remember({ mode });
+    }
     finally { for (const [target] of modes) el(target).disabled = false; }
   };
 }
@@ -374,6 +442,7 @@ try {
   if (!isSecureContext || !crypto.subtle || location.protocol !== "https:") throw new Error();
   storage = await preferences();
   saved = await storage.load();
+  if (saved) prefs = controls(await storage.controls());
   home();
 } catch {
   view("unavailable", "Unavailable", "Browser unavailable",

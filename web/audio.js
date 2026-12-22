@@ -52,9 +52,16 @@ function decodePcm(block, pcm) {
 // handoffs, but discard all old packets, playback nodes and lease keys.
 export class Listener {
   constructor() {
+    this.volume = 100;
     this.nodes = new Set();
     this.key = "";
     this.clear();
+  }
+
+  setVolume(value) {
+    requireValid(Number.isInteger(value) && value >= 1 && value <= 100);
+    this.volume = value;
+    if (this.gain) this.gain.gain.setTargetAtTime(value / 100, this.context.currentTime, .015);
   }
 
   async start() {
@@ -64,6 +71,9 @@ export class Listener {
     const key = encode(await crypto.subtle.exportKey("spki", pair.publicKey));
     if (context !== this.context) return;
     requireValid(context.state === "running");
+    this.gain = context.createGain();
+    this.gain.gain.value = this.volume / 100;
+    this.gain.connect(context.destination);
     this.pair = pair;
     this.key = key;
     this.since = Date.now();
@@ -85,6 +95,8 @@ export class Listener {
 
   stop() {
     this.clear();
+    this.gain?.disconnect();
+    this.gain = null;
     this.pair = null;
     this.key = "";
     this.context?.close().catch(() => {});
@@ -170,7 +182,7 @@ export class Listener {
       this.level = Math.max(peak, this.level * .90);
       const node = ctx.createBufferSource();
       node.buffer = buffer;
-      node.connect(ctx.destination);
+      node.connect(this.gain);
       this.nodes.add(node);
       node.onended = () => { this.nodes.delete(node); node.disconnect(); };
       this.schedule(node, now);

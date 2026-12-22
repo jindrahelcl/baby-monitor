@@ -214,3 +214,24 @@ dd { font-size: 1.45rem; margin: 4px 0 0; font-variant-numeric: tabular-nums }
 #alarm-choices label { display: flex; align-items: center; gap: 9px; margin: 10px 0 }
 #alarm-choices input { min-height: 0; width: 18px; height: 18px; padding: 0; margin: 0; accent-color: var(--mint); flex: none }
 #session-totals { line-height: 1.65; white-space: pre-line; font-variant-numeric: tabular-nums; margin: 8px 0 0 }
+
+#versions { margin-top: 12px; font-size: .9rem; color: var(--warm) }
+#label { overflow-wrap: anywhere }
+#manage, #connection { font-size: .9rem; margin-top: 12px }
+#manage { margin-top: 20px }
+#connection dl, #manage label { display: block; margin-top: 12px }
+#connection dl { display: grid }
+#manage summary, #connection summary { color: var(--mint); font-weight: 580; cursor: pointer }
+summary:focus-visible { outline: 2px solid var(--warm); outline-offset: 4px; border-radius: 4px }
+.name-row, .volume { display: flex; align-items: center; gap: 12px; margin-top: 8px }
+.name-row input, .name-row button { margin: 0; min-height: 46px; min-width: 0 }
+.name-row button { width: auto; flex: none }
+.volume { min-height: 36px }
+.volume label { font-size: .87rem }
+.volume output { font-size: .89rem; min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums }
+#volume { flex: 1; min-width: 44px; margin: 0; border: 0; padding: 0; min-height: 36px; accent-color: var(--mint); cursor: pointer }
+#audio-debug { font-variant-numeric: tabular-nums; color: var(--subtle); line-height: 1.6 }
+@media (max-width: 375px) {
+  .modes { flex-wrap: wrap }
+  .modes button:first-child { flex-basis: 100% }
+}

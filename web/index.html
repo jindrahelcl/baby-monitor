@@ -23,6 +23,7 @@
         <noscript>Enable JavaScript to pair this browser.</noscript>
         <p id="detail"></p>
         <p id="notice" role="alert" hidden></p>
+        <p id="versions" role="status" hidden></p>
         <section id="pair" hidden>
           <button id="manual">
             <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9l3 3-3 3m6 0h5"/></svg>
@@ -59,7 +60,11 @@
               <button id="automatic" class="outline" hidden>Listen on sound</button>
               <button id="notify" class="outline" hidden>Alert only</button>
             </div>
-            <small id="audio-debug" hidden></small>
+            <div class="volume" id="volume-row" hidden>
+              <label for="volume">Listening volume</label>
+              <input id="volume" type="range" min="1" max="100" value="100">
+              <output id="volume-value" for="volume">100%</output>
+            </div>
             <p id="mode-note" hidden></p>
             <details id="tuning" hidden>
               <summary>Sound settings <span id="applied"></span></summary>
@@ -117,16 +122,28 @@
               <button id="arm" class="outline">Test &amp; arm alarm</button>
             </div>
           </div>
-          <dl>
-            <div><dt>Last reply</dt><dd id="age"></dd></div>
-            <div><dt>Round trip</dt><dd id="rtt"></dd></div>
-            <div><dt>Longest gap</dt><dd id="gap"></dd></div>
-            <div><dt>Browser retries</dt><dd id="retries"></dd></div>
-          </dl>
+          <details id="connection">
+            <summary>Connection details</summary>
+            <dl>
+              <div><dt>Last reply</dt><dd id="age"></dd></div>
+              <div><dt>Round trip</dt><dd id="rtt"></dd></div>
+              <div><dt>Longest gap</dt><dd id="gap"></dd></div>
+              <div><dt>Browser retries</dt><dd id="retries"></dd></div>
+            </dl>
+            <small id="audio-debug" hidden></small>
+          </details>
         </section>
         <section id="returning" hidden>
           <button id="connect">Connect</button>
-          <button id="forget" class="text">Forget this browser</button>
+          <details id="manage">
+            <summary>Manage monitor</summary>
+            <label for="monitor-name">Monitor name on this browser</label>
+            <div class="name-row">
+              <input id="monitor-name" maxlength="32" autocomplete="off" placeholder="Bedroom">
+              <button id="save-name" class="outline">Save</button>
+            </div>
+            <button id="forget" class="text">Forget this browser</button>
+          </details>
         </section>
         <details id="session-report" hidden>
           <summary>Session report</summary>
@@ -170,7 +187,7 @@
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>
         <b id="host"></b>
       </span>
-      <span>v0.8 · Keep this tab awake for alerts</span>
+      <span>v<span id="version"></span> · Keep this tab awake for alerts</span>
     </footer>
   </div>
 </body>

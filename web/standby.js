@@ -5,6 +5,27 @@ import { LossAlarm } from "./alarm.js";
 import { monitorPower, powerFormat, SessionReport } from "./session.js";
 import { videoFormat, Watcher } from "./video.js";
 
+export const release = "0.9";
+const protocol = "1";
+
+export function versionNotice(relay, monitor) {
+  if (relay !== release) return relay ? "Pi and browser versions differ. Update the Pi and refresh this tab." :
+    "Older Pi software. Update the Pi for all features.";
+  return monitor === release ? "" : "Monitor version differs. Update the phone and refresh this tab for all features.";
+}
+
+// Only local controls. Pairing, active connections and alarm arming have separate lifetimes.
+export function controls(value) {
+  return {
+    volume: Number.isInteger(value?.volume) && value.volume >= 1 && value.volume <= 100 ? value.volume : 100,
+    delay: [10, 15, 30, 60].includes(value?.delay) ? value.delay : 15,
+    power: value?.power !== false,
+    recovery: value?.recovery === true,
+    mode: ["live", "auto", "notify"].includes(value?.mode) ? value.mode : "live",
+    name: typeof value?.name === "string" ? value.name.replace(/[\p{Cc}\p{Cf}]/gu, "").trim().slice(0, 32) : "",
+  };
+}
+
 const algorithm = { name: "ECDSA", namedCurve: "P-256" };
 const signing = { name: "ECDSA", hash: "SHA-256" };
 
@@ -41,7 +62,9 @@ export function preferences() {
       resolve({
         load: () => run("readonly", store => store.get("device")),
         save: device => run("readwrite", store => store.put(device, "device")),
-        forget: () => run("readwrite", store => store.delete("device")),
+        controls: () => run("readonly", store => store.get("controls")),
+        remember: value => run("readwrite", store => store.put(controls(value), "controls")),
+        forget: () => run("readwrite", store => store.clear()),
       });
     };
   });
@@ -297,11 +320,13 @@ class Attempt {
   async receive(msg) {
     if (this.state === "opening") {
       requireValid(msg.type === "challenge");
+      if (msg.protocol !== undefined && msg.protocol !== protocol) return this.close("incompatible");
+      this.relayRelease = msg.release;
       decode(msg.nonce, 32);
       const ticket = this.ticket;
       this.ticket = "";
       this.state = ticket ? "pairing" : "returning";
-      const auth = { role: "subscriber", key: this.device.key, ticket, audio: "ima1", sound: "gate1" };
+      const auth = { role: "subscriber", release, protocol, key: this.device.key, ticket, audio: "ima1", sound: "gate1" };
       auth.power = powerFormat;
       if (typeof createImageBitmap === "function") auth.video = videoFormat;
       if (this.expectedSession) auth.resume = "1";
@@ -322,6 +347,7 @@ class Attempt {
       this.audio = msg.audio === "ima1";
       const controls = this.audio && msg.sound === "gate1";
       this.video = controls && msg.video === videoFormat;
+      this.peerRelease = msg.peerRelease;
       this.power = controls && msg.power === powerFormat;
       if (!this.video) this.viewer.stop();
       if (this.expectedSession && !controls && ["notify", "auto"].includes(this.sound.mode))
@@ -407,6 +433,7 @@ class Attempt {
     this.proof = now;
     this.deadline = now + 12000;
     this.update("connected", now - this.sent);
+    this.update("versions", versionNotice(this.relayRelease, this.peerRelease));
     this.update("audio", this.audio ? this.sound.status(this.listener, this.mic) : null);
     this.update("video", this.video ? this.viewer.status(now) : null);
     if (this.audio && (this.requested !== this.listener.key || this.sound.needsUpdate(this.granted) ||
