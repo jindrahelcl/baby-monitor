@@ -16,9 +16,14 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.view.Gravity
+import android.view.View
+import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.*
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import com.journeyapps.barcodescanner.CaptureActivity
@@ -37,6 +42,12 @@ class StandbyActivity : Activity() {
     private val ink = Color.rgb(16, 29, 35)
     private val panel = Color.rgb(28, 47, 55)
     private lateinit var body: LinearLayout
+    private lateinit var root: FrameLayout
+    private lateinit var scroll: ScrollView
+    private var videoSource: Link? = null
+    private var pane: VideoPane? = null
+    private var full = false
+    private var removeBack: (() -> Unit)? = null
     private val store by lazy { Store(this) }
     private var identity: Identity? = null
     private var scan: Scan? = null
@@ -54,6 +65,7 @@ class StandbyActivity : Activity() {
         }
     }
     private var withMicrophone = false
+    private var withCamera = false
     private var afterPermission: Config? = null
     private val binding = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName, binder: IBinder) {
@@ -83,7 +95,7 @@ class StandbyActivity : Activity() {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(20), dp(24), dp(20), dp(24))
         }
-        setContentView(ScrollView(this).apply {
+        scroll = ScrollView(this).apply {
             addView(body)
             if (Build.VERSION.SDK_INT >= 30) {
                 @Suppress("DEPRECATION")
@@ -94,7 +106,9 @@ class StandbyActivity : Activity() {
                     insets
                 }
             }
-        })
+        }
+        root = FrameLayout(this).apply { addView(scroll, FrameLayout.LayoutParams(-1, -1)) }
+        setContentView(root)
         render()
     }
 
@@ -109,6 +123,13 @@ class StandbyActivity : Activity() {
         soundDialog = null
         body.removeCallbacks(refreshMeter)
         service?.observer = null
+        // PiP remains started while visible. A hidden viewer stops requesting
+        // video, leaving audio and the loss alarm under service control.
+        val current = link
+        if (current?.config?.role == SUB && current.watching)
+            current.toggleVideo()
+        detachViewer()
+        fullscreen(false)
         service = null
         if (bound) unbindService(binding)
         bound = false
@@ -151,6 +172,7 @@ class StandbyActivity : Activity() {
         body.removeCallbacks(refreshMeter)
         meter = null
         body.removeAllViews()
+        if (prepareViewer(live)) return
         text("Baby Monitor", 25, Color.WHITE, 0).apply {
             gravity = Gravity.CENTER_VERTICAL
             val icon = getDrawable(R.drawable.mark)!!
@@ -158,7 +180,7 @@ class StandbyActivity : Activity() {
             setCompoundDrawablesRelative(icon, null, null, null)
             compoundDrawablePadding = dp(12)
         }
-        text("v0.6.1   ·   Sound detection test", 14)
+        text("v0.7   ·   Video and two subscribers", 14)
         val message = note.ifEmpty { if (scan == null) service?.result.orEmpty() else "" }
         if (message.isNotEmpty()) text(message, 16, warm, 20)
         if (service?.starting == true) {
@@ -169,7 +191,7 @@ class StandbyActivity : Activity() {
             text("Connect this phone", 23, mint, 28)
             text("For the bedroom phone, scan the setup code in the Pi terminal. For the subscriber, scan the code on the bedroom phone.")
             action("Scan QR code") { scanCode() }
-            text("The camera is used only to scan pairing codes. Check the server name before you connect.", 14)
+            text("Scanning uses the camera locally. Check the server name before you connect.", 14)
             return
         }
         text(if (monitor) "MONITOR" else "SUBSCRIBER", 13, mint, 26)
@@ -177,10 +199,12 @@ class StandbyActivity : Activity() {
         if (live == null) {
             if (retry != null && scan == null) {
                 val microphone = service?.retryMicrophone == true
+                val camera = service?.retryCamera == true
                 text("Setup paused", 22, Color.WHITE, 24)
-                text(if (microphone) "Microphone off. Retry will turn it back on and use the same code."
+                text(if (camera) "Microphone and camera off. Retry will restart the microphone and allow video on request."
+                    else if (microphone) "Microphone off. Retry will turn it back on and use the same code."
                     else "Check your connection, then retry with the same code.")
-                action("Retry") { begin(config, microphone) }
+                action("Retry") { begin(config, microphone, camera) }
                 action("Cancel", false) {
                     service?.discardRetry()
                     note = ""
@@ -193,12 +217,15 @@ class StandbyActivity : Activity() {
                 text("Continue only if this is your own server and the code came from a trusted screen.")
             }
             if (monitor) {
-                text("Start monitor keeps the microphone on while locked. Only the paired subscriber can request audio. Turn on Do Not Disturb and check exceptions first.")
+                text("Monitoring keeps the microphone on while locked. Turn on Do Not Disturb and check exceptions first.")
                 action("Start monitor") { begin(config, true) }
+                text("Audio only. The camera stays off.", 14)
+                action("Start with video", false) { begin(config, true, true) }
+                text("Also allow paired subscribers to watch. The camera opens only while requested.", 14)
                 action("Start standby", false) { begin(config, false) }
-                text("Standby tests the connection with the microphone off.", 14)
+                text("Test the connection with the microphone and camera off.", 14)
             } else {
-                text("Connect first, then choose live audio, alerts or listening on sound.")
+                text("Connect first, then choose audio, alerts or video.")
                 action(if (scan == null) "Connect" else "Request pairing") { begin(config, false) }
             }
             if (scan != null) action("Cancel", false) {
@@ -213,7 +240,7 @@ class StandbyActivity : Activity() {
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
         val audio = live.audio
-        val detail = audio.describe()
+        val detail = live.audioStatus
         if (detail.isNotEmpty()) text(detail, 18,
             if (audio.health in liveStates && !audio.missing) mint else warm)
         if (audio.input != null || audio.available && audio.listening) {
@@ -225,6 +252,13 @@ class StandbyActivity : Activity() {
             refreshMeter.run()
         }
         if (!monitor && live.watch.ringing) showAlarm(live)
+        if (monitor && live.videoStatus.isNotEmpty()) text(live.videoStatus, 16, mint)
+        if (!monitor && live.watching) {
+            pane?.let { body.addView(it, LinearLayout.LayoutParams(-1, dp(318)).also { p -> p.topMargin = dp(12) }) }
+            action("Stop watching", false) { live.toggleVideo() }
+        } else if (!monitor && live.connected && live.videoAvailable) {
+            action("Watch", false) { live.toggleVideo() }
+        }
         if (!monitor && live.connected) {
             if (!audio.available) text("Standby only · Use Start monitor on the bedroom phone for audio.", 14)
             else if (!audio.controls) action(if (audio.listening) "Stop listening" else "Listen") { live.toggleListening() }
@@ -254,7 +288,7 @@ class StandbyActivity : Activity() {
         }
         if (monitor && audio.input != null) text(audio.options.label(), 14)
         if (monitor && audio.input == null) text("Standby · Microphone off", 15)
-        if (monitor && audio.input != null && live.connected && !audio.available)
+        if (monitor && audio.input != null && live.connected && !audio.available && !live.multi)
             text("Standby connection only · Check the Pi and subscriber versions.", 14, warm)
         if (monitor && live.ready) {
             when {
@@ -270,18 +304,31 @@ class StandbyActivity : Activity() {
                     action("Codes match · Approve") { if (live.candidate == key) live.approve() }
                     action("Reject", false) { live.cancelInvite() }
                 }
-                live.trusted.isEmpty() -> {
-                    text("No subscriber approved. Keep both screens nearby for pairing.")
-                    action("Pair a subscriber") { live.invite() }
-                }
                 else -> {
-                    text("Subscriber fingerprint", 14)
-                    code(live.trusted)
-                    action("Revoke subscriber", false) {
-                        AlertDialog.Builder(this).setTitle("Revoke this subscriber?")
-                            .setMessage("It will need a new invitation to connect again.")
-                            .setNegativeButton("Cancel", null)
-                            .setPositiveButton("Revoke") { _, _ -> if (link === live) live.revoke() }.show()
+                    val subscribers = live.subscribers
+                    if (subscribers.isEmpty()) text("No subscriber approved. Keep both screens nearby for pairing.")
+                    if (subscribers.all { it.approved } && subscribers.size < (if (live.multi) 2 else 1)) {
+                        action(if (subscribers.isEmpty()) "Pair a subscriber" else "Pair another subscriber") { live.invite() }
+                    }
+                    for (subscriber in subscribers) {
+                        val number = subscriber.slot + 1
+                        val state = when {
+                            !subscriber.approved -> "Unexpected device. Revoke before pairing."
+                            subscriber.connected -> subscriber.summary
+                            else -> "Offline"
+                        }
+                        text("Subscriber $number · $state", 16, if (subscriber.approved) grey else warm, 20)
+                        code(subscriber.key)
+                        action("Revoke subscriber $number", false) {
+                            AlertDialog.Builder(this).setTitle("Revoke subscriber $number?")
+                                .setMessage("It will need a new invitation to connect again.")
+                                .setNegativeButton("Cancel", null)
+                                .setPositiveButton("Revoke") { _, _ ->
+                                    if (link === live && live.subscribers.any {
+                                        it.slot == subscriber.slot && it.key == subscriber.key
+                                    }) live.revoke(subscriber.slot)
+                                }.show()
+                        }
                     }
                 }
             }
@@ -292,6 +339,84 @@ class StandbyActivity : Activity() {
         action(if (audio.input != null) "Stop monitor" else if (monitor) "Stop standby" else "Disconnect", false) { live.stop() }
         text("Verified while screen off · ${service?.screenOffProofs ?: 0}", 14)
         text("Reconnect attempts · ${live.reconnects}", 14)
+    }
+
+    private fun detachViewer() {
+        videoSource?.onVideo = null
+        videoSource = null
+        pane?.let {
+            it.frame(null)
+            (it.parent as? ViewGroup)?.removeView(it)
+        }
+        pane = null
+    }
+
+    // Keep frame delivery independent from status redraws. During PiP the
+    // compact view is the only content, even if the connection ends.
+    private fun prepareViewer(live: Link?): Boolean {
+        val source = live?.takeIf { it.config.role == SUB && it.watching }
+        if (source !== videoSource) {
+            detachViewer()
+            videoSource = source
+            source?.onVideo = { bitmap -> if (videoSource === source) pane?.frame(bitmap) }
+        }
+        if (source == null || source.watch.ringing) fullscreen(false)
+        val pip = isInPictureInPictureMode
+        val overlay = pip || full
+        scroll.visibility = if (overlay) View.GONE else View.VISIBLE
+        if (source == null && !pip) {
+            if (pane != null) detachViewer()
+            return false
+        }
+        val viewer = pane ?: VideoPane(this, {
+            fullscreen(!full)
+            render()
+        }, { videoSource?.toggleVideo() }).also { pane = it }
+        viewer.mode(full, pip, source?.videoStatus ?: "Video stopped")
+        if (overlay) {
+            if (viewer.parent !== root) root.addView(viewer, FrameLayout.LayoutParams(-1, -1))
+        } else if (viewer.parent === root) root.removeView(viewer)
+        return overlay
+    }
+
+    private fun fullscreen(value: Boolean) {
+        if (full == value) return
+        full = value
+        val bars = WindowCompat.getInsetsController(window, window.decorView)
+        if (value) {
+            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+            bars.hide(WindowInsetsCompat.Type.systemBars())
+            if (Build.VERSION.SDK_INT >= 33) {
+                val back = android.window.OnBackInvokedCallback {
+                    fullscreen(false)
+                    render()
+                }
+                val dispatcher = onBackInvokedDispatcher
+                dispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, back)
+                removeBack = { dispatcher.unregisterOnBackInvokedCallback(back) }
+            }
+        } else {
+            removeBack?.invoke()
+            removeBack = null
+            bars.show(WindowInsetsCompat.Type.systemBars())
+            bars.systemBarsBehavior = WindowInsetsControllerCompat.BEHAVIOR_DEFAULT
+        }
+    }
+
+    // Android 13+ registers the platform back dispatcher in fullscreen().
+    // Older devices deliver Back through this Activity callback instead.
+    @android.annotation.SuppressLint("GestureBackNavigation")
+    @Deprecated("Compatibility with devices before Android 13")
+    @Suppress("DEPRECATION")
+    override fun onBackPressed() {
+        if (!full) return super.onBackPressed()
+        fullscreen(false)
+        render()
+    }
+
+    override fun onPictureInPictureModeChanged(inPictureInPictureMode: Boolean, newConfig: Configuration) {
+        super.onPictureInPictureModeChanged(inPictureInPictureMode, newConfig)
+        render()
     }
 
     private fun soundSettings(current: Link) {
@@ -445,19 +570,21 @@ class StandbyActivity : Activity() {
         }, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(16) })
     }
 
-    private fun begin(config: Config, microphone: Boolean) {
+    private fun begin(config: Config, microphone: Boolean, camera: Boolean = false) {
         if (afterPermission != null) return
         val required = mutableListOf<String>()
         if (microphone) required += Manifest.permission.RECORD_AUDIO
+        if (camera) required += Manifest.permission.CAMERA
         if (Build.VERSION.SDK_INT >= 33) required += Manifest.permission.POST_NOTIFICATIONS
         val missing = required.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-        if (missing.isEmpty()) return connect(config, microphone)
+        if (missing.isEmpty()) return connect(config, microphone, camera)
         afterPermission = config
         withMicrophone = microphone
+        withCamera = camera
         requestPermissions(missing.toTypedArray(), 2)
     }
 
-    private fun connect(config: Config, microphone: Boolean) {
+    private fun connect(config: Config, microphone: Boolean, camera: Boolean) {
         try {
             val host = service ?: error("Service unavailable")
             if (scan == null && host.retryConfig == config) {
@@ -466,7 +593,7 @@ class StandbyActivity : Activity() {
                 // Permission dialogs can outlive a pending code.
                 if (scan == null && store.read() != config) return render()
                 val id = identity ?: localIdentity().also { identity = it }
-                host.start(config, scan?.ticket.orEmpty(), id, microphone = microphone)
+                host.start(config, scan?.ticket.orEmpty(), id, microphone = microphone, camera = camera)
             }
             scan = null
             note = ""
@@ -483,9 +610,10 @@ class StandbyActivity : Activity() {
         afterPermission = null
         if (results.isNotEmpty() && results.size == permissions.size &&
             results.all { it == PackageManager.PERMISSION_GRANTED }) {
-            connect(config, withMicrophone)
+            connect(config, withMicrophone, withCamera)
         } else {
-            note = if (withMicrophone) "Allow microphone and notifications to start monitoring. Standby needs no microphone."
+            note = if (withCamera) "Allow camera, microphone and notifications for video. Choose Start monitor for audio only."
+                else if (withMicrophone) "Allow microphone and notifications to start monitoring. Standby needs no microphone."
                 else "Allow notifications to see the connection status and stop it from the notification."
             render()
         }

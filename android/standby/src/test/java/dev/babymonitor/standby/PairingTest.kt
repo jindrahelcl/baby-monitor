@@ -129,7 +129,7 @@ class PairingTest {
         assertFalse(old.copy(session = nonce()).resumes(old))
     }
 
-    @Test fun standalonePairing() {
+    private fun withServer(test: (WebSocket.Factory, String) -> Unit) {
         val python = System.getenv("BM_TEST_PYTHON")
         assumeTrue("Set BM_TEST_PYTHON to the service venv interpreter", !python.isNullOrEmpty())
         val fixture = ProcessBuilder(python, "../../server/tests/fixture.py")
@@ -156,119 +156,267 @@ class PairingTest {
                     return net.newWebSocket(req, listener)
                 }
             }
-            val first = phone()
-            val second = phone()
-            val monitorStore = Store(RuntimeEnvironment.getApplication(), "one")
-            val subStore = Store(RuntimeEnvironment.getApplication(), "two")
-            val setup = Scan.parse("BM1|monitor|monitor.example.com|" + ticket, first.key)
-            var ended = ""
-            val owner = Link(setup.config, ticket, first, monitorStore, {}, {}, loopback)
-            owner.start()
-            until { owner.ready }
-            owner.invite()
-            until { owner.qr.isNotEmpty() }
-            val scan = Scan.parse(owner.qr, second.key)
-            val sub = Link(scan.config, scan.ticket, second, subStore, {}, { ended = it }, loopback)
-            sub.start()
-            until { owner.candidate == second.key }
-            assertFalse(sub.connected)
-            assertNull(subStore.read())
-            owner.approve()
-            until { sub.connected }
-            assertEquals(first.key, subStore.read()!!.owner)
-            assertEquals(second.key, monitorStore.trusted)
-            assertFalse(owner.armAlarm())
-            assertTrue(sub.armAlarm())
-            owner.stop()
-            until { ended == "Standby ended." }
-            assertFalse(sub.watch.armed)
-            // A second local Start uses the same pairing, this time with a synthetic mic.
-            val mic = object : Input {
-                override var forwarding = false
-                var state = "ok"
-                var closed = false
-                override fun health() = state
-                override fun start(frame: (ShortArray, Long) -> Unit) = error("No real microphone")
-                override fun close() { closed = true }
-            }
-            val heard = mutableListOf<ShortArray>()
-            val speaker = object : Output {
-                override fun play(samples: ShortArray) = heard.add(samples.clone())
-                override fun close() {}
-            }
-            val restarted = Link(monitorStore.read()!!, "", first, monitorStore, {}, {}, loopback, input = mic)
-            restarted.start()
-            until { restarted.ready }
-            val returning = Link(subStore.read()!!, "", second, subStore, {}, { ended = it }, loopback, output = speaker)
-            returning.start()
-            until { returning.connected }
-            assertTrue(returning.armAlarm())
-            assertTrue(returning.audio.available)
-            assertEquals("ok", returning.audio.health)
-            assertFalse(mic.forwarding)
-            restarted.capture(tone(), SystemClock.elapsedRealtime())
-            returning.toggleListening()
-            until { mic.forwarding }
-            restarted.capture(tone(), SystemClock.elapsedRealtime())
-            until { heard.isNotEmpty() }
-            assertArrayEquals(Ima.decode(Ima.encode(tone())), heard.single())
-            returning.toggleListening()
-            until { !mic.forwarding }
-            mic.state = "muted"
-            returning.toggleListening()
-            until { returning.audio.health == "muted" }
-            assertFalse(mic.forwarding)
-            mic.state = "ok"
-            until { mic.forwarding }
-            // Replace the real loopback socket. Restore Listen only for this run.
-            restarted.networkChanged()
-            assertFalse(mic.forwarding)
-            until { restarted.ready && returning.reconnects > 0 && returning.connected && mic.forwarding }
-            assertEquals(1, restarted.reconnects)
-            restarted.capture(tone(), SystemClock.elapsedRealtime())
-            until { heard.size == 2 }
-            assertTrue(returning.audio.controls)
-            returning.select(SoundMode.IDLE)
-            until { !mic.forwarding }
-            returning.settings(true, SoundOptions(-24, 200, 2))
-            until { !returning.audio.applying && returning.audio.options == SoundOptions(-24, 200, 2) }
-            assertEquals(returning.audio.options, restarted.audio.options)
-            returning.settings(false)
-            returning.select(SoundMode.NOTIFY)
-            until { restarted.audio.mode == SoundMode.NOTIFY }
-            fun frames(count: Int, amplitude: Int) {
-                repeat(count) {
-                    shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40))
-                    restarted.capture(ShortArray(640) { amplitude.toShort() }, SystemClock.elapsedRealtime())
-                }
-            }
-            frames(5, 8000)
-            until { returning.audio.alertCount == 1 }
-            assertEquals(2, heard.size)
-            assertFalse(mic.forwarding)
-            frames(50, 0)
-            until { !returning.audio.report.active }
-            returning.select(SoundMode.AUTO)
-            until { restarted.audio.mode == SoundMode.AUTO }
-            frames(4, 33)
-            frames(5, 16000)
-            until { heard.size >= 3 }
-            assertEquals(33, heard[2].first().toInt())
-            assertTrue(returning.audio.expecting)
-            assertFalse(returning.watch.ringing)
-            returning.select(SoundMode.IDLE)
-            until { !mic.forwarding }
-            assertFalse(returning.audio.expecting)
-            restarted.revoke()
-            assertFalse(mic.forwarding)
-            until { restarted.trusted.isEmpty() && subStore.read() == null }
-            assertFalse(returning.watch.armed)
-            restarted.stop()
-            assertTrue(mic.closed)
+            test(loopback, ticket)
         } finally {
             http?.dispatcher?.cancelAll()
             fixture.destroy()
             if (!fixture.waitFor(3, TimeUnit.SECONDS)) fixture.destroyForcibly()
         }
+    }
+
+    @Test fun standalonePairing() = withServer { loopback, ticket ->
+        val first = phone()
+        val second = phone()
+        val monitorStore = Store(RuntimeEnvironment.getApplication(), "one")
+        val subStore = Store(RuntimeEnvironment.getApplication(), "two")
+        val setup = Scan.parse("BM1|monitor|monitor.example.com|" + ticket, first.key)
+        var ended = ""
+        val owner = Link(setup.config, ticket, first, monitorStore, {}, {}, loopback)
+        owner.start()
+        until { owner.ready }
+        owner.invite()
+        until { owner.qr.isNotEmpty() }
+        val scan = Scan.parse(owner.qr, second.key)
+        val sub = Link(scan.config, scan.ticket, second, subStore, {}, { ended = it }, loopback)
+        sub.start()
+        until { owner.candidate == second.key }
+        assertFalse(sub.connected)
+        assertNull(subStore.read())
+        owner.approve()
+        until { sub.connected }
+        assertEquals(first.key, subStore.read()!!.owner)
+        assertEquals(second.key, monitorStore.trusted)
+        assertFalse(owner.armAlarm())
+        assertTrue(sub.armAlarm())
+        owner.stop()
+        until { ended == "Standby ended." }
+        assertFalse(sub.watch.armed)
+        // A second local Start uses the same pairing, this time with a synthetic mic.
+        val mic = object : Input {
+            override var forwarding = false
+            var state = "ok"
+            var closed = false
+            override fun health() = state
+            override fun start(frame: (ShortArray, Long) -> Unit) = error("No real microphone")
+            override fun close() { closed = true }
+        }
+        val heard = mutableListOf<ShortArray>()
+        val speaker = object : Output {
+            override fun play(samples: ShortArray) = heard.add(samples.clone())
+            override fun close() {}
+        }
+        val restarted = Link(monitorStore.read()!!, "", first, monitorStore, {}, {}, loopback, input = mic)
+        restarted.start()
+        until { restarted.ready }
+        val returning = Link(subStore.read()!!, "", second, subStore, {}, { ended = it }, loopback, output = speaker)
+        returning.start()
+        until { returning.connected }
+        assertTrue(returning.armAlarm())
+        assertTrue(returning.audio.available)
+        assertEquals("ok", returning.audio.health)
+        assertFalse(mic.forwarding)
+        restarted.capture(tone(), SystemClock.elapsedRealtime())
+        returning.toggleListening()
+        until { mic.forwarding }
+        restarted.capture(tone(), SystemClock.elapsedRealtime())
+        until { heard.isNotEmpty() }
+        assertArrayEquals(Ima.decode(Ima.encode(tone())), heard.single())
+        returning.toggleListening()
+        until { !mic.forwarding }
+        mic.state = "muted"
+        returning.toggleListening()
+        until { returning.audio.health == "muted" }
+        assertFalse(mic.forwarding)
+        mic.state = "ok"
+        until { mic.forwarding }
+        // Replace the real loopback socket. Restore Listen only for this run.
+        restarted.networkChanged()
+        assertFalse(mic.forwarding)
+        until { restarted.ready && returning.reconnects > 0 && returning.connected && mic.forwarding }
+        assertEquals(1, restarted.reconnects)
+        restarted.capture(tone(), SystemClock.elapsedRealtime())
+        until { heard.size == 2 }
+        assertTrue(returning.audio.controls)
+        returning.select(SoundMode.IDLE)
+        until { !mic.forwarding }
+        returning.settings(true, SoundOptions(-24, 200, 2))
+        until { !returning.audio.applying && returning.audio.options == SoundOptions(-24, 200, 2) }
+        assertEquals(returning.audio.options, restarted.audio.options)
+        returning.settings(false)
+        returning.select(SoundMode.NOTIFY)
+        until { restarted.audio.mode == SoundMode.NOTIFY }
+        fun frames(count: Int, amplitude: Int) {
+            repeat(count) {
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(40))
+                restarted.capture(ShortArray(640) { amplitude.toShort() }, SystemClock.elapsedRealtime())
+            }
+        }
+        frames(5, 8000)
+        until { returning.audio.alertCount == 1 }
+        assertEquals(2, heard.size)
+        assertFalse(mic.forwarding)
+        frames(50, 0)
+        until { !returning.audio.report.active }
+        returning.select(SoundMode.AUTO)
+        until { restarted.audio.mode == SoundMode.AUTO }
+        frames(4, 33)
+        frames(5, 16000)
+        until { heard.size >= 3 }
+        assertEquals(33, heard[2].first().toInt())
+        assertTrue(returning.audio.expecting)
+        assertFalse(returning.watch.ringing)
+        returning.select(SoundMode.IDLE)
+        until { !mic.forwarding }
+        assertFalse(returning.audio.expecting)
+        restarted.revoke()
+        assertFalse(mic.forwarding)
+        until { restarted.trusted.isEmpty() && subStore.read() == null }
+        assertFalse(returning.watch.armed)
+        restarted.stop()
+        assertTrue(mic.closed)
+    }
+
+    @Test
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.NATIVE)
+    fun twoViewersShareOnlyTheMediaTheyRequest() = withServer { loopback, ticket ->
+        val app = RuntimeEnvironment.getApplication()
+        val monitor = phone()
+        val store = Store(app, "monitor")
+        val setup = Scan.parse("BM1|monitor|monitor.example.com|" + ticket, monitor.key)
+        val mic = object : Input {
+            override var forwarding = false
+            override fun health() = "ok"
+            override fun start(frame: (ShortArray, Long) -> Unit) = error("No real microphone")
+            override fun close() {}
+        }
+        val camera = object : VideoInput {
+            var opens = 0
+            var frame: ((ByteArray, Long) -> Unit)? = null
+            override fun start(onFrame: (ByteArray, Long) -> Unit, onError: () -> Unit) {
+                check(frame == null)
+                opens++
+                frame = onFrame
+            }
+            override fun quality(low: Boolean) {}
+            override fun stop() { frame = null }
+        }
+        val owner = Link(setup.config, ticket, monitor, store, {}, {}, loopback, input = mic, camera = camera)
+        owner.start()
+        until { owner.ready }
+        assertTrue(owner.multi)
+        val heard = IntArray(2)
+        val pictures = IntArray(2)
+        val visible = BooleanArray(2)
+        val ended = Array(2) { "" }
+        val viewers = List(2) { slot ->
+            val id = phone()
+            owner.invite()
+            until { owner.qr.isNotEmpty() }
+            val scan = Scan.parse(owner.qr, id.key)
+            val output = object : Output {
+                override fun play(samples: ShortArray): Boolean {
+                    heard[slot]++
+                    return true
+                }
+                override fun close() {}
+            }
+            val link = Link(scan.config, scan.ticket, id, Store(app, "viewer$slot"), {},
+                { ended[slot] = it }, loopback, output = output)
+            link.onVideo = { bitmap ->
+                visible[slot] = bitmap != null
+                if (bitmap != null) {
+                    assertEquals(192, bitmap.width)
+                    pictures[slot]++
+                }
+            }
+            link.start()
+            until { owner.candidate == id.key }
+            assertFalse(link.connected)
+            assertEquals("", store.pinned(slot))
+            owner.approve()
+            until { link.connected }
+            assertTrue(link.videoAvailable)
+            assertEquals(id.key, store.pinned(slot))
+            link
+        }
+        val (listener, watcher) = viewers
+        assertEquals(listener.localKey, store.trusted)
+        assertTrue(owner.subscribers.size == 2 && owner.subscribers.all { it.connected && it.approved })
+        owner.capture(tone(), SystemClock.elapsedRealtime())
+        assertFalse(mic.forwarding)
+        assertEquals(0, camera.opens)
+
+        val image = java.awt.image.BufferedImage(192, 128, java.awt.image.BufferedImage.TYPE_INT_RGB)
+        val random = java.util.Random(1)
+        for (x in 0 until image.width) for (y in 0 until image.height) image.setRGB(x, y, random.nextInt())
+        val jpeg = java.io.ByteArrayOutputStream().let {
+            javax.imageio.ImageIO.write(image, "jpg", it)
+            it.toByteArray()
+        }
+        assertTrue(jpeg.size in 2001..MAX_JPEG)
+        // A grant can rotate or the socket can be busy between fragments.
+        // Feed a continuous camera cadence, including through renewals. Both
+        // live viewers must make repeated progress and idle viewers must see
+        // nothing, even when pictures arrive after Stop.
+        fun stream(first: Boolean, second: Boolean, count: Int = 2) {
+            val start = pictures.clone()
+            val active = booleanArrayOf(first, second)
+            val since = SystemClock.elapsedRealtime()
+            var next = since
+            repeat(300) {
+                val now = SystemClock.elapsedRealtime()
+                if (now >= next) {
+                    camera.frame!!.invoke(jpeg.clone(), now)
+                    next = now + 250
+                }
+                shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(20))
+                for (i in active.indices) if (!active[i]) assertEquals(start[i], pictures[i])
+                if (active.indices.all { !active[it] || pictures[it] - start[it] >= count }) return
+                Thread.sleep(25)
+            }
+            fail("Missing video. Requests=" + active.toList() + " frames=" +
+                active.indices.map { pictures[it] - start[it] } + " states=" + viewers.map { it.videoStatus })
+        }
+        watcher.toggleVideo()
+        until { camera.frame != null }
+        assertFalse(mic.forwarding)
+        listener.toggleListening()
+        until { mic.forwarding }
+        owner.capture(tone(), SystemClock.elapsedRealtime())
+        stream(false, true)
+        until { heard[0] == 1 }
+        assertEquals(0, heard[1])
+        assertEquals(0, pictures[0])
+
+        val options = SoundOptions(-24, 200, 2)
+        watcher.settings(true, options)
+        until { watcher.audio.options == options && listener.audio.options == options }
+        listener.toggleVideo()
+        until { owner.subscribers.all { "Video" in it.summary } }
+        stream(true, true, count = 4)
+        assertEquals(1, camera.opens)
+        assertTrue(visible.all { it })
+        watcher.toggleVideo()
+        assertFalse(visible[1])
+        until { "Video" !in owner.subscribers[1].summary }
+        stream(true, false)
+        listener.toggleVideo()
+        until { camera.frame == null }
+        assertTrue(mic.forwarding)
+        watcher.toggleVideo()
+        until { camera.frame != null }
+        owner.revoke(0)
+        until { ended[0].isNotEmpty() && owner.subscribers.size == 1 }
+        assertFalse(mic.forwarding)
+        assertFalse(visible[0])
+        assertEquals("", store.trusted)
+        assertEquals(watcher.localKey, store.pinned(1))
+        assertTrue(watcher.connected)
+        stream(false, true)
+        owner.stop()
+        assertNull(camera.frame)
+        until { ended[1] == "Monitor stopped." }
+        assertFalse(visible[1])
+        assertEquals(0, watcher.reconnects)
     }
 }

@@ -93,7 +93,14 @@ internal class AudioKeys {
     }.generateKeyPair()
     val public = encoded(pair.public.encoded)
 
-    fun derive(session: String, challenge: String, listener: String, source: String): AudioFrames {
+    fun derive(session: String, challenge: String, listener: String, source: String) =
+        AudioFrames(deriveMedia(AUDIO, session, challenge, listener, source))
+
+    fun video(session: String, challenge: String, listener: String, source: String) =
+        deriveMedia(VIDEO, session, challenge, listener, source)
+
+    private fun deriveMedia(kind: String, session: String, challenge: String,
+                            listener: String, source: String): MediaFrames {
         check((listener == public) xor (source == public))
         val peer = if (listener == public) source else listener
         val der = Base64.getUrlDecoder().decode(peer)
@@ -112,13 +119,13 @@ internal class AudioKeys {
         shared.fill(0)
         mac.init(SecretKeySpec(prk, "HmacSHA256"))
         prk.fill(0)
-        mac.update("BM1|ima1|$session|$listener|$source".toByteArray(Charsets.US_ASCII))
+        mac.update("BM1|$kind|$session|$listener|$source".toByteArray(Charsets.US_ASCII))
         val raw = mac.doFinal(byteArrayOf(1))
-        return AudioFrames(SecretKeySpec(raw, "AES"), public == source).also { raw.fill(0) }
+        return MediaFrames(SecretKeySpec(raw, "AES"), public == source).also { raw.fill(0) }
     }
 }
 
-internal class AudioFrames(private val key: SecretKeySpec, private val sending: Boolean) {
+internal class MediaFrames(private val key: SecretKeySpec, private val sending: Boolean) {
     private var sequence = 0
 
     private fun transform(mode: Int, header: ByteArray, block: ByteArray): ByteArray {
@@ -130,16 +137,14 @@ internal class AudioFrames(private val key: SecretKeySpec, private val sending: 
         }
     }
 
-    fun seal(pcm: ShortArray, elapsed: Long): ByteArray {
+    fun seal(block: ByteArray, elapsed: Long): ByteArray {
         check(sending && sequence < 256 && elapsed in 0 until LEASE_MS)
         val header = ByteBuffer.allocate(8).putInt(++sequence).putInt(elapsed.toInt()).array()
-        val block = Ima.encode(pcm)
-        return try { header + transform(Cipher.ENCRYPT_MODE, header, block) }
-        finally { block.fill(0) }
+        return header + transform(Cipher.ENCRYPT_MODE, header, block)
     }
 
-    fun open(packet: ByteArray, elapsed: Long): ShortArray? {
-        check(!sending && packet.size == FRAME_BYTES)
+    fun open(packet: ByteArray, elapsed: Long): ByteArray? {
+        check(!sending && packet.size > 24)
         val data = ByteBuffer.wrap(packet)
         val count = data.int
         val offset = data.int.toLong()
@@ -147,6 +152,19 @@ internal class AudioFrames(private val key: SecretKeySpec, private val sending: 
             elapsed - offset !in -100L..1500L) return null
         val block = transform(Cipher.DECRYPT_MODE, packet.copyOf(8), packet.copyOfRange(8, packet.size))
         sequence = count
+        return block
+    }
+}
+
+internal class AudioFrames(private val frames: MediaFrames) {
+    fun seal(pcm: ShortArray, elapsed: Long): ByteArray {
+        val block = Ima.encode(pcm)
+        return try { frames.seal(block, elapsed) } finally { block.fill(0) }
+    }
+
+    fun open(packet: ByteArray, elapsed: Long): ShortArray? {
+        check(packet.size == FRAME_BYTES)
+        val block = frames.open(packet, elapsed) ?: return null
         return try { Ima.decode(block) } finally { block.fill(0) }
     }
 }

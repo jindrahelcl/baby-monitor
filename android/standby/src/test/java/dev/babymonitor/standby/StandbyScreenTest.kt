@@ -4,9 +4,11 @@ import android.Manifest
 import android.content.ComponentName
 import android.content.pm.PackageManager
 import android.content.Intent
+import android.graphics.Bitmap
 import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
+import android.widget.ImageView
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -73,6 +75,7 @@ class StandbyScreenTest {
             buttons.single { button -> button.text == "Start monitor" }.performClick()
             val request = shadow.lastRequestedPermission
             assertTrue(Manifest.permission.RECORD_AUDIO in request.requestedPermissions)
+            assertFalse(Manifest.permission.CAMERA in request.requestedPermissions)
             activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions,
                 IntArray(request.requestedPermissions.size) { PackageManager.PERMISSION_DENIED })
             assertFalse(controller.get().starting)
@@ -84,12 +87,61 @@ class StandbyScreenTest {
         }
     }
 
+    @Test fun onlyVideoStartRequestsTheCameraAndDenialStaysStopped() {
+        val app = RuntimeEnvironment.getApplication()
+        shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA)
+        Store(app).save(Config(MONITOR, "monitor.example.com", phone().key))
+        Robolectric.buildActivity(StandbyActivity::class.java).setup().use {
+            val activity = it.get()
+            val shadow = shadowOf(activity)
+            assertNull(shadow.lastRequestedPermission)
+            activity.window.decorView.flatten().filterIsInstance<Button>()
+                .single { button -> button.text == "Start with video" }.performClick()
+            val request = shadow.lastRequestedPermission
+            assertTrue(Manifest.permission.RECORD_AUDIO in request.requestedPermissions)
+            assertTrue(Manifest.permission.CAMERA in request.requestedPermissions)
+            activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions,
+                IntArray(request.requestedPermissions.size) { i ->
+                    if (request.requestedPermissions[i] == Manifest.permission.CAMERA)
+                        PackageManager.PERMISSION_DENIED else PackageManager.PERMISSION_GRANTED
+                })
+            assertFalse(controller.get().starting)
+            assertNull(controller.get().link)
+            assertFalse(generateSequence { shadowOf(app).nextStartedService }
+                .any { service -> service.action == StandbyService.START })
+        }
+    }
+
+    @Test fun viewerPreservesThePictureAcrossModesAndClearsItWhenStale() {
+        Robolectric.buildActivity(StandbyActivity::class.java).setup().use {
+            var stopped = false
+            val viewer = VideoPane(it.get(), {}, { stopped = true })
+            val image = viewer.flatten().filterIsInstance<ImageView>().single()
+            val stop = viewer.flatten().filterIsInstance<Button>().single { b -> b.text == "Stop" }
+            viewer.mode(false, false, "Watching live")
+            viewer.frame(Bitmap.createBitmap(32, 24, Bitmap.Config.ARGB_8888))
+            val picture = image.drawable
+            assertNotNull(picture)
+            assertEquals(View.GONE, stop.visibility)
+            viewer.mode(false, true, "Watching live")
+            assertSame(picture, image.drawable)
+            viewer.mode(true, false, "Watching live")
+            assertSame(picture, image.drawable)
+            assertEquals(View.VISIBLE, stop.visibility)
+            viewer.frame(null)
+            assertNull(image.drawable)
+            stop.performClick()
+            assertTrue(stopped)
+        }
+    }
+
     @Test fun enrolledMonitorStartsDisconnected() {
         val app = RuntimeEnvironment.getApplication()
         Store(app).save(Config(MONITOR, "monitor.example.com", phone().key))
         Robolectric.buildActivity(StandbyActivity::class.java).setup().use {
             val actions = it.get().window.decorView.flatten().filterIsInstance<Button>()
-            assertEquals(listOf("Start monitor", "Start standby"), actions.map { button -> button.text.toString() })
+            assertEquals(listOf("Start monitor", "Start with video", "Start standby"),
+                actions.map { button -> button.text.toString() })
         }
     }
 }

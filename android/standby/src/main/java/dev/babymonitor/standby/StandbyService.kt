@@ -67,7 +67,8 @@ class StandbyService : Service() {
 
     // Keep an unused code only while the UI is bound. The server enforces the
     // original expiry, which can be earlier than this local retention limit.
-    private class Retry(val config: Config, val microphone: Boolean, val until: Long, val start: () -> Unit)
+    private class Retry(val config: Config, val microphone: Boolean, val camera: Boolean,
+                        val until: Long, val start: () -> Unit)
     private var retry: Retry? = null
     private val expireRetry = Runnable {
         discardRetry()
@@ -76,6 +77,7 @@ class StandbyService : Service() {
     }
     internal val retryConfig get() = retry?.config
     internal val retryMicrophone get() = retry?.microphone == true
+    internal val retryCamera get() = retry?.camera == true
 
     internal fun retrySetup() {
         val saved = retry ?: return
@@ -91,8 +93,10 @@ class StandbyService : Service() {
 
     internal fun start(config: Config, ticket: String, id: Identity, transport: WebSocket.Factory = client,
                        microphone: Boolean = false, alarmOutput: AlarmOutput? = null,
-                       until: Long = SystemClock.elapsedRealtime() + if (config.role == MONITOR) 300_000L else 120_000L) {
+                       until: Long = SystemClock.elapsedRealtime() + if (config.role == MONITOR) 300_000L else 120_000L,
+                       camera: Boolean = false) {
         require(!microphone || config.role == MONITOR)
+        require(!camera || microphone)
         if (link != null || starting) return
         discardRetry()
         output = if (config.role == SUB) alarmOutput ?: AlarmPulse(this) else null
@@ -106,9 +110,10 @@ class StandbyService : Service() {
         pending = Link(config, ticket, id, store, ::publish, ::finish, transport,
             proof = { if (!power.isInteractive) screenOffProofs++ },
             input = if (microphone) LocalMic(this) else null,
+            camera = if (camera) CameraFeed(this) else null,
             unusedSetup = { scan ->
-                retry = Retry(scan.config, microphone, until) {
-                    start(scan.config, scan.ticket, id, transport, microphone, until = until)
+                retry = Retry(scan.config, microphone, camera, until) {
+                    start(scan.config, scan.ticket, id, transport, microphone, until = until, camera = camera)
                 }
             })
         try {
@@ -151,6 +156,8 @@ class StandbyService : Service() {
             val note = notification(notified)
             if (Build.VERSION.SDK_INT >= 29) {
                 val kind = when {
+                    next.camera != null && Build.VERSION.SDK_INT >= 30 ->
+                        ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
                     next.audio.input != null && Build.VERSION.SDK_INT >= 30 ->
                         ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
                     next.config.role == SUB -> ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK
@@ -170,6 +177,7 @@ class StandbyService : Service() {
             next.start()
             if (link === next && next.config.role == SUB) checkSubscriber()
         } catch (_: RuntimeException) {
+            next.camera?.stop()
             next.audio.close()
             finish("Could not start. Open the app and check permissions.")
             return START_NOT_STICKY
@@ -305,6 +313,7 @@ class StandbyService : Service() {
         val builder = NotificationCompat.Builder(this, CHANNEL)
             .setSmallIcon(R.drawable.status)
             .setContentTitle(when {
+                link?.camera != null -> "Baby Monitor · Microphone and video"
                 link?.audio?.input != null -> "Baby Monitor · Microphone"
                 link?.config?.role == SUB -> "Baby Monitor · Subscriber"
                 else -> "Baby Monitor · Standby"
@@ -330,7 +339,9 @@ class StandbyService : Service() {
         val watch = current.watch
         val alarm = if (current.config.role == SUB && (watch.armed || watch.testing)) watch.summary() else ""
         val checks = if (alarm.isNotEmpty()) settings else ""
-        return listOf(alarm, alarmProblem, current.audio.describe(), current.status, checks)
+        val viewers = if (current.config.role == MONITOR) current.subscribers.filter { it.connected }
+            .joinToString(" · ") { "Subscriber ${it.slot + 1} · ${it.summary}" } else ""
+        return listOf(alarm, alarmProblem, current.audioStatus, current.videoStatus, viewers, current.status, checks)
             .filter { it.isNotEmpty() }.joinToString(" · ")
     }
 

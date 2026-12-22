@@ -40,5 +40,17 @@ internal class Store(context: Context, name: String = "trusted") {
         get() = prefs.getString("subscriber", "")!!
         set(value) { prefs.edit().putString("subscriber", value).apply() }
 
+    // Keep the original pairing in place when upgrading a single-viewer monitor.
+    fun pinned(slot: Int): String = when (slot) {
+        0 -> trusted
+        1 -> prefs.getString("subscriber2", "")!!
+        else -> error("Invalid subscriber")
+    }
+
+    fun pin(slot: Int, key: String) {
+        require(slot in 0..1)
+        if (slot == 0) trusted = key else prefs.edit().putString("subscriber2", key).apply()
+    }
+
     fun forget() = prefs.edit().clear().apply()
 }

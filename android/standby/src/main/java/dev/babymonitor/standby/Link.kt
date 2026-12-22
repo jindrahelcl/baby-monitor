@@ -51,9 +51,34 @@ internal class Link(
     private val proof: () -> Unit = {},
     input: Input? = null,
     output: Output = Speaker(),
-    private val unusedSetup: (Scan) -> Unit = {}
+    private val unusedSetup: (Scan) -> Unit = {},
+    val camera: VideoInput? = null
 ) : WebSocketListener() {
-    val audio = LiveAudio(input, output)
+    private val isMonitor = config.role == MONITOR
+    private val forwarding = BooleanArray(2)
+    val audio = LiveAudio(input?.let { MicTap(it, forwarding, 0) }, output)
+    private val peers = if (isMonitor) listOf(MonitorPeer(0, audio),
+        MonitorPeer(1, LiveAudio(input?.let { MicTap(it, forwarding, 1) }, Speaker()))) else emptyList()
+    private val receiver = VideoReceiver(::publishAudio)
+    private val pump = camera?.let { source ->
+        VideoPump(source, peers.map { it.camera }, { socket?.queueSize() ?: Long.MAX_VALUE },
+            ::sendMedia, ::publishAudio)
+    }
+    var multi = false
+        private set
+    private var candidateSlot = 0
+    val trusted get() = peers.firstOrNull { it.key.isNotEmpty() }?.key.orEmpty()
+    val subscribers get() = peers.filter { it.key.isNotEmpty() }.map {
+        SubscriberInfo(it.slot, it.key, it.key == store.pinned(it.slot), it.joined, it.summary())
+    }
+    val audioStatus get() = if (isMonitor && multi && audio.input != null) micLabel(audio.health) else audio.describe()
+    val videoAvailable get() = receiver.enabled
+    val watching get() = receiver.watching
+    val videoStatus get() = pump?.status ?: receiver.status
+    var onVideo: ((android.graphics.Bitmap?) -> Unit)?
+        get() = receiver.display
+        set(value) { receiver.display = value }
+
     val watch = LossWatch()
     private var answered = ""
     var terminal = false
@@ -69,11 +94,9 @@ internal class Link(
     private val runId = nonce()
     private var proposedChannel = ""
     private var pendingNonce = ""
-    private val recent = java.util.ArrayDeque<String>()
     private var lastProbe = 0L
     private var lastProof = 0L
     private var inviteExpiry = 0L
-    private val isMonitor = config.role == MONITOR
     private var running = false
     private var mayRetry = false
     private var delaySeconds = 1
@@ -85,8 +108,6 @@ internal class Link(
     var candidate = ""
         private set
     var connected = false
-        private set
-    var trusted = ""
         private set
     var status = "Connecting…"
         private set
@@ -108,7 +129,8 @@ internal class Link(
 
     fun start() {
         check(!running)
-        require(isMonitor || audio.input == null)
+        require(isMonitor || audio.input == null && camera == null)
+        require(camera == null || audio.input != null)
         running = true
         open()
     }
@@ -134,27 +156,43 @@ internal class Link(
         return false
     }
 
+    private fun mediaDescription() = audio.describe() + videoStatus + peers.joinToString { it.summary() }
+
     private fun publishAudio() {
-        val current = audio.describe()
+        val current = mediaDescription()
         if (current != description) {
             description = current
             update()
         }
     }
 
+    private fun route(slot: Int) = if (multi) arrayOf("slot" to slot.toString()) else emptyArray()
+
+    private fun sendMedia(slot: Int, bytes: ByteArray): Boolean {
+        val ws = socket ?: return false
+        val packet = if (multi) byteArrayOf(slot.toByte()) + bytes else bytes
+        if (ws.send(packet.toByteString())) return true
+        lost("Connection lost.")
+        return false
+    }
+
     fun capture(samples: ShortArray, at: Long) {
         if (!running || !isMonitor) return
         try {
-            val previous = audio.input?.forwarding
-            val frame = audio.capture(samples, at)
-            val ws = socket ?: return
-            if (!connected || !audio.available) return
-            audio.event(id, session, answered)?.let {
-                if (!send("sound", *it)) return
+            for (p in peers) {
+                val previous = p.audio.input?.forwarding
+                val frame = p.audio.capture(samples, at)
+                val ws = socket ?: continue
+                if (!p.joined || !p.audio.available) continue
+                p.audio.event(id, session, p.answered)?.let {
+                    if (!send("sound", *route(p.slot), *it)) return
+                }
+                if (previous != p.audio.input?.forwarding) publishAudio()
+                // A video fragment already being written must never consume the
+                // five audio blocks of headroom reserved for each listener.
+                val room = FRAME_BYTES * (if (multi) 10 else 5) + if (pump == null) 0 else 2048
+                if (frame != null && ws.queueSize() < room && !sendMedia(p.slot, frame)) return
             }
-            if (previous != audio.input?.forwarding) publishAudio()
-            if (frame != null && ws.queueSize() < FRAME_BYTES * 5 &&
-                !ws.send(frame.toByteString())) lost("Connection lost.")
         } catch (_: Exception) {
             end("Audio transmission failed. Restart on this phone.")
         }
@@ -164,7 +202,12 @@ internal class Link(
         main.post {
             if (socket !== webSocket) return@post
             try {
-                check(!isMonitor && audio.available && bytes.size == FRAME_BYTES)
+                check(!isMonitor && audio.available)
+                if (videoAvailable && bytes.size > 0 && bytes[0].toInt() == VIDEO_TAG) {
+                    if (connected && watching) receiver.receive(bytes.toByteArray())
+                    return@post
+                }
+                check(bytes.size == FRAME_BYTES)
                 if (connected && audio.listening) {
                     audio.play(bytes.toByteArray())
                     publishAudio()
@@ -172,6 +215,20 @@ internal class Link(
             } catch (_: Exception) {
                 end("Could not verify or play audio.")
             }
+        }
+    }
+
+    fun toggleVideo() {
+        if (isMonitor || !watching && (!connected || !videoAvailable)) return
+        try {
+            receiver.toggle()
+            if (connected && videoAvailable && pendingNonce.isEmpty()) probe()
+            update()
+        } catch (_: Exception) {
+            // This action can run from Activity.onStop. Drop the local request
+            // and recover the same connection without restarting the camera.
+            if (watching) receiver.toggle()
+            lost("Could not change video mode.")
         }
     }
 
@@ -202,7 +259,7 @@ internal class Link(
                 process(message)
                 if (socket != null) {
                     if (status != previous || message.getString("type") !in listOf("probe", "reply", "sound")) {
-                        description = audio.describe()
+                        description = mediaDescription()
                         update()
                     } else publishAudio()
                 }
@@ -229,8 +286,10 @@ internal class Link(
                 arrayOf("resume" to "1")
             } else emptyArray()
             val media = if (!isMonitor || audio.input != null) arrayOf("audio" to AUDIO, "sound" to SOUND) else emptyArray()
+            val slots = if (isMonitor) arrayOf("multi" to "2") else emptyArray()
+            val video = if (!isMonitor || camera != null) arrayOf("video" to VIDEO) else emptyArray()
             if (!send("auth", "role" to config.role, "key" to id.key, "ticket" to credential,
-                "signature" to id.sign("auth", config.role, n, credential), *continuity, *media)) return
+                "signature" to id.sign("auth", config.role, n, credential), *continuity, *media, *slots, *video)) return
             status = "Verifying device…"
             return
         }
@@ -243,13 +302,16 @@ internal class Link(
             check(!ready && config.owner == id.key)
             session = checkedNonce(msg.getString("session"))
             check(proposedChannel.isEmpty() || proposedChannel == session)
-            trusted = msg.getString("key")
+            multi = msg.optString("multi") == "2"
+            peers[0].key = msg.getString("key")
+            peers[1].key = if (multi) msg.getString("key2") else ""
+            require(peers[1].key.isEmpty() || peers[1].key != peers[0].key)
             store.save(config)
             mayRetry = true
             delaySeconds = 1
             status = when {
                 trusted.isEmpty() -> "Standby started"
-                trusted != store.trusted -> "Unexpected device. Revoke it before pairing."
+                subscribers.any { !it.approved } -> "Unexpected device. Revoke it before pairing."
                 else -> "Waiting for subscriber"
             }
             return
@@ -257,14 +319,17 @@ internal class Link(
         check(ready)
         when (type) {
             "invite" -> {
-                check(trusted.isEmpty())
+                check(peers.take(if (multi) 2 else 1).any { it.key.isEmpty() })
                 qr = config.invite(msg.getString("ticket"))
                 inviteExpiry = SystemClock.elapsedRealtime() + 120000
                 status = "Scan on the subscriber"
             }
             "candidate" -> {
-                check(qr.isNotEmpty() && trusted.isEmpty())
+                check(qr.isNotEmpty())
+                candidateSlot = slot(msg)
+                check(peers[candidateSlot].key.isEmpty())
                 candidate = msg.getString("key")
+                require(candidate != id.key && peers.none { it.key == candidate })
                 fingerprint(candidate)
                 qr = ""
                 status = "Compare both screens"
@@ -273,52 +338,97 @@ internal class Link(
                 clearInvite()
                 status = "Invitation closed"
             }
-            "joined" -> {
-                val key = msg.getString("key")
-                check(key.isNotEmpty() && key == store.trusted)
-                clearInvite()
-                trusted = key
-                answered = ""
-                audio.joined(audio.input != null && msg.optString("audio") == AUDIO, msg.optString("sound") == SOUND)
-                connected = true
-                lastProof = 0L
-                status = "Verifying subscriber…"
-            }
-            "probe" -> {
-                // A revocation takes effect locally before the relay confirms it.
-                if (store.trusted.isEmpty()) return
-                check(connected && trusted == store.trusted)
-                val n = checkedNonce(msg.getString("nonce"))
-                require(n !in recent)
-                val options = audio.options
-                val reply = if (audio.available) audio.respond(msg, trusted, id, session, n)
-                else {
-                    Identity.verify(trusted, msg.getString("signature"), "probe", session, n)
-                    arrayOf("signature" to id.sign("reply", session, n))
+            "joined", "probe", "left", "revoked", "congested" -> {
+                val p = peers[slot(msg)]
+                when (type) {
+                    "joined" -> {
+                        val key = msg.getString("key")
+                        if (key.isEmpty() || key != store.pinned(p.slot) || (p.key.isNotEmpty() && key != p.key)) {
+                            if (!multi) error("Unapproved device")
+                            send("kick", *route(p.slot))
+                            return
+                        }
+                        if (candidate == key) clearInvite()
+                        p.reset()
+                        p.key = key
+                        p.joined = true
+                        p.audio.joined(audio.input != null && msg.optString("audio") == AUDIO, msg.optString("sound") == SOUND)
+                        p.video = multi && pump != null && p.audio.controls && msg.optString("video") == VIDEO
+                        connected = true
+                        status = "Verifying subscriber…"
+                    }
+                    "probe" -> {
+                        if (!p.joined || p.key.isEmpty() || p.key != store.pinned(p.slot)) return
+                        try {
+                            answer(p, msg)
+                        } catch (e: Exception) {
+                            if (!multi) throw e
+                            // Bad input from one viewer cannot stop the other.
+                            p.reset()
+                            connected = peers.any { it.joined }
+                            pump?.sync()
+                            send("kick", *route(p.slot))
+                            status = "Subscriber verification failed"
+                        }
+                    }
+                    "congested" -> pump?.congested(p.slot)
+                    else -> {
+                        p.reset()
+                        if (type == "revoked") {
+                            p.audio.clearEvents()
+                            store.pin(p.slot, "")
+                            p.key = ""
+                            clearInvite()
+                        }
+                        pump?.sync()
+                        if (peers.none { it.requestedVideo }) pump?.noWatchers()
+                        connected = peers.any { it.joined }
+                        status = when {
+                            connected -> "Subscriber authenticated"
+                            type == "revoked" -> "Subscriber revoked"
+                            else -> "Subscriber disconnected"
+                        }
+                    }
                 }
-                if (recent.size >= 256) recent.removeFirst()
-                recent.addLast(n)
-                if (!send("reply", "nonce" to n, *reply)) return
-                answered = n
-                proof()
-                lastProof = SystemClock.elapsedRealtime()
-                status = "Subscriber authenticated"
-                if (options != audio.options) update()
-            }
-            "left" -> {
-                audio.reset()
-                connected = false
-                status = "Subscriber disconnected"
-            }
-            "revoked" -> {
-                audio.reset()
-                connected = false
-                trusted = ""
-                store.trusted = ""
-                clearInvite()
-                status = "Subscriber revoked"
             }
             else -> error("Invalid operation")
+        }
+    }
+
+    private fun slot(msg: JSONObject): Int = if (multi) {
+        when (msg.getString("slot")) {
+            "0" -> 0
+            "1" -> 1
+            else -> error("Unknown subscriber")
+        }
+    } else 0
+
+    private fun answer(p: MonitorPeer, msg: JSONObject) {
+        val n = checkedNonce(msg.getString("nonce"))
+        require(n !in p.recent)
+        val options = p.audio.options
+        val reply = if (p.audio.available) p.audio.respond(msg, p.key, id, session, n,
+            if (p.video) p.camera else null, pump?.state ?: "idle")
+        else {
+            Identity.verify(p.key, msg.getString("signature"), "probe", session, n)
+            arrayOf("signature" to id.sign("reply", session, n))
+        }
+        if (p.recent.size >= 256) p.recent.removeFirst()
+        p.recent.addLast(n)
+        if (!send("reply", *route(p.slot), "nonce" to n, *reply)) return
+        p.answered = n
+        p.requestedVideo = p.video && msg.optString("watch").isNotEmpty()
+        if (p.video) {
+            if (peers.none { it.requestedVideo }) pump?.noWatchers()
+            pump?.sync()
+        }
+        proof()
+        lastProof = SystemClock.elapsedRealtime()
+        p.proofAt = lastProof
+        status = "Subscriber authenticated"
+        if (options != p.audio.options) {
+            for (other in peers) if (other !== p) other.audio.shareOptions(p.audio.options)
+            update()
         }
     }
 
@@ -340,6 +450,7 @@ internal class Link(
                     return end("Sound detection unavailable. Check the monitor and reconnect.")
                 binding = next
                 audio.joined(enabled, sound)
+                receiver.joined(enabled && sound && msg.optString("video") == VIDEO)
                 inviteExpiry = 0L
                 status = "Verifying monitor…"
                 probe()
@@ -349,7 +460,7 @@ internal class Link(
                 require(n == pendingNonce)
                 val before = audio.options
                 val applying = audio.applying
-                if (audio.available) audio.accept(msg, config.owner, session, n, lastProbe)
+                if (audio.available) audio.accept(msg, config.owner, session, n, lastProbe, receiver.takeIf { videoAvailable })
                 else Identity.verify(config.owner, msg.getString("signature"), "reply", session, n)
                 if (SystemClock.elapsedRealtime() - lastProbe >= LEASE_MS) return lost("Late monitor reply.")
                 proof()
@@ -363,7 +474,7 @@ internal class Link(
                 mayRetry = binding != null
                 delaySeconds = 1
                 if (applying || before != audio.options) update()
-                if (audio.available && audio.changed) probe()
+                if (audio.available && (audio.changed || videoAvailable && receiver.changed)) probe()
             }
             "sound" -> {
                 check(connected)
@@ -392,7 +503,7 @@ internal class Link(
     private fun probe() {
         pendingNonce = nonce()
         lastProbe = SystemClock.elapsedRealtime()
-        val parts = if (audio.available) audio.request(id, session, pendingNonce)
+        val parts = if (audio.available) audio.request(id, session, pendingNonce, receiver.takeIf { videoAvailable })
             else arrayOf("signature" to id.sign("probe", session, pendingNonce))
         send("probe", "nonce" to pendingNonce, *parts)
     }
@@ -401,7 +512,11 @@ internal class Link(
         if (socket == null) return
         val now = SystemClock.elapsedRealtime()
         try {
-            audio.expire(now)
+            if (isMonitor) peers.forEach { it.audio.expire(now) }
+            else {
+                audio.expire(now)
+                receiver.expire(now)
+            }
             publishAudio()
             if (inviteExpiry != 0L && now >= inviteExpiry) {
                 if (!isMonitor) return end("Invitation expired.")
@@ -437,7 +552,9 @@ internal class Link(
 
     fun approve() {
         if (candidate.isEmpty() || SystemClock.elapsedRealtime() >= inviteExpiry) return cancelInvite()
-        store.trusted = candidate
+        require(peers[candidateSlot].key.isEmpty())
+        peers[candidateSlot].audio.clearEvents()
+        store.pin(candidateSlot, candidate)
         if (!send("approve", "key" to candidate)) return
         clearInvite()
         status = "Approving subscriber…"
@@ -446,21 +563,31 @@ internal class Link(
 
     // A close binds the command to the channel and most recently answered
     // subscriber probe. A missing proof must never suppress an armed alarm.
-    private fun closure(kind: String): Array<Pair<String, String>> = try {
-        arrayOf("nonce" to answered, "signature" to id.sign("close", kind, session, answered))
+    private fun closure(kind: String, peer: MonitorPeer, suffix: String = ""): Array<Pair<String, String>> = try {
+        arrayOf("nonce$suffix" to peer.answered,
+            "signature$suffix" to id.sign("close", kind, session, peer.answered))
     } catch (_: Exception) {
-        emptyArray() // Stop must still release the local microphone.
+        emptyArray() // Stop must still release local capture.
     }
 
-    fun revoke() {
-        audio.reset()
-        store.trusted = ""
-        connected = false
-        send("revoke", *closure("revoked"))
+    fun revoke(slot: Int = 0) {
+        if (!isMonitor || !ready || slot !in peers.indices || !multi && slot != 0) return
+        val p = peers[slot]
+        val confirmation = closure("revoked", p)
+        store.pin(slot, "")
+        p.reset()
+        p.audio.clearEvents()
+        connected = peers.any { it.joined }
+        pump?.sync()
+        send("revoke", *route(slot), *confirmation)
+        update()
     }
 
     fun stop() {
-        if (isMonitor && ready) socket?.send(packet("stop", *closure("ended")))
+        if (isMonitor && ready) {
+            val extra = if (multi) closure("ended", peers[1], "2") else emptyArray()
+            socket?.send(packet("stop", *closure("ended", peers[0]), *extra))
+        }
         end(if (audio.input != null) "Monitor stopped." else if (isMonitor) "Standby stopped."
             else "Disconnected.", deliberate = true)
     }
@@ -470,7 +597,15 @@ internal class Link(
         socket = null
         pendingNonce = ""
         answered = ""
-        audio.reset()
+        pump?.reset()
+        receiver.reset(false)
+        peers.forEach {
+            it.reset()
+            it.key = ""
+            it.recent.clear()
+        }
+        multi = false
+        if (!isMonitor) audio.reset()
         main.removeCallbacksAndMessages(null)
         clearInvite()
         ticket = ""
@@ -479,7 +614,6 @@ internal class Link(
         session = ""
         proposedChannel = ""
         lastProof = 0
-        recent.clear()
         if (abort) ws?.cancel() else ws?.close(1000, null)
     }
 
@@ -522,6 +656,7 @@ internal class Link(
         mayRetry = false
         detach()
         audio.close()
+        receiver.reset(true)
         if (!deliberate && !isMonitor && watch.armed) {
             // A rejected or unverifiable connection cannot be retried safely.
             // Keep the subscriber foreground alarm alive until local dismissal.
