@@ -1,5 +1,8 @@
-.PHONY: install deploy pull server web nginx host invite
+.PHONY: install deploy pull server web nginx host invite enroll switch-monitor restore-monitor
 .NOTPARALLEL:
+
+state := /var/lib/baby-monitor
+venv := /opt/baby-monitor/venv
 
 install: host server web nginx
 deploy: install
@@ -8,7 +11,7 @@ pull:
 	git pull --ff-only
 
 server:
-	install -m 644 server/identity.py server/standby.py /opt/baby-monitor/venv/
+	install -m 644 server/identity.py server/standby.py $(venv)/
 	systemctl restart baby-monitor
 
 web:
@@ -24,4 +27,22 @@ nginx: deploy/nginx.conf.template host
 	systemctl reload nginx
 
 invite:
-	timeout 2 head -n1 /var/lib/baby-monitor/invitation
+	timeout 2 head -n1 $(state)/invitation
+
+enroll: host
+	runuser -u baby-monitor -- $(venv)/bin/python -B $(venv)/identity.py "$(HOST)"
+
+# Explicit one-time switch to a new app identity. Keep both sets of keys on rollback.
+switch-monitor: host
+	test -f $(state)/devices.sqlite3 && test ! -e $(state).previous
+	systemctl stop baby-monitor
+	mv -T $(state) $(state).previous
+	systemctl start baby-monitor
+	$(MAKE) enroll HOST="$(HOST)"
+
+restore-monitor:
+	test -f $(state).previous/devices.sqlite3 && test ! -e $(state).replaced
+	systemctl stop baby-monitor
+	mv -T $(state) $(state).replaced
+	mv -T $(state).previous $(state)
+	systemctl start baby-monitor
