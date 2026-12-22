@@ -84,6 +84,8 @@ The order and timing values are proposals. Update status and record Android vers
 | M4 | Planned | Add video to Android and the browser. Run two subscribers with different modes. Stop one without disturbing the other. Verify no unwanted media in standby. |
 | M5 | Planned | Run overnight on the actual devices. Check lock, unplugging, incoming calls, automatic DND, Pi restart, relay fallback, network loss and phone reboot. Record missed alerts and recovery times. |
 
+**Planned audio quality control.** Add a sample rate selector under **Sound settings**. Let the subscriber switch remotely between 8 kHz for lower bandwidth, 16 kHz by default and 24 kHz for higher fidelity without restarting the monitor. Verify each rate on Android, the Pi relay and the browser, and measure bandwidth during live listening.
+
 **Deferred.** Push-to-talk, disabled by default, with speaker volume control and protection against triggering the detector during playback. Offline hotspot operation and metered-data accounting are outside the first version.
 
 ## M1 test notes
