@@ -92,12 +92,12 @@ export class LossAlarm {
 
     let reason = "", since = now;
     if (terminal || proof == null || now - proof >= 5000 || now < proof) {
-      reason = terminal ? "Monitoring ended unexpectedly" : "No fresh monitor reply";
+      reason = terminal ? "Monitoring ended unexpectedly" : "The phone isn’t replying";
       since = this.lastReply;
     } else if (this.mic && !["ok", "unchecked"].includes(mic)) {
       reason = "Microphone unavailable";
     } else if (listening && (!delivered || now - delivered >= 1500)) {
-      reason = "No fresh audio";
+      reason = "Audio stopped arriving";
       since = this.lastAudio;
     }
     if (!reason) {
@@ -113,7 +113,7 @@ export class LossAlarm {
     } else {
       this.since ??= since;
       if (now < this.since) this.since = now - this.delay;
-      if (this.reason || reason !== "No fresh audio" || now - this.since >= 1500) {
+      if (this.reason || reason !== "Audio stopped arriving" || now - this.since >= 1500) {
         this.reason = reason;
         this.recovered = false;
       }
@@ -127,9 +127,9 @@ export class LossAlarm {
       }
     }
     const blocked = this.context.state !== "running" || this.blocked;
-    const state = this.acknowledged ? "Silenced until recovery" :
-      this.ringing ? "Alarm" : this.recovered ? "Recovered · Alarm armed" : "Alarm armed";
-    const text = [this.reason, state, blocked ? "Alarm audio blocked" : ""].filter(Boolean).join(" · ");
-    return { text, ringing: this.ringing, warning: !!(blocked || this.reason) };
+    return {
+      reason: this.reason, blocked, ringing: this.ringing, warning: !!(blocked || this.reason),
+      silenced: this.acknowledged, recovered: this.recovered,
+    };
   }
 }

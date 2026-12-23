@@ -11,17 +11,18 @@ el("version").textContent = release;
 
 function remember(change) {
   prefs = controls({ ...prefs, ...change });
-  if (saved) storage.remember(prefs).catch(() => notice("Couldn’t save preferences on this browser."));
+  if (saved) return storage.remember(prefs).catch(() => notice("Couldn’t save preferences on this browser."));
 }
 
 function nameLabel() {
-  setText("label", prefs.name || "Browser subscriber");
+  setText("label", prefs.name || (saved ? "Monitor phone" : "Browser setup"));
   el("monitor-name").value = prefs.name;
 }
-el("save-name").onclick = () => {
-  remember({ name: el("monitor-name").value });
+el("save-name").onclick = async () => {
+  await remember({ name: el("monitor-name").value });
   nameLabel();
   el("manage").open = false;
+  el("manage").querySelector("summary").focus();
 };
 el("monitor-name").onkeydown = event => {
   if (event.key === "Enter") el("save-name").click();
@@ -62,6 +63,8 @@ function view(panel, status, title, detail, cancel = "") {
   for (const section of document.querySelectorAll("section")) section.hidden = section.id !== panel;
   document.body.dataset.panel = panel;
   document.body.classList.remove("sound-warning");
+  el("connection").hidden = el("awake").hidden = panel !== "metrics";
+  el("power").hidden = el("elapsed").hidden = el("level").hidden = true;
   el("status").textContent = status;
   el("title").textContent = title;
   el("detail").textContent = detail;
@@ -70,6 +73,7 @@ function view(panel, status, title, detail, cancel = "") {
   el("invitation").value = "";
   lens.hidden = panel !== "camera";
   notice();
+  if (document.activeElement?.closest("[hidden]")) el("title").focus({ preventScroll: true });
 }
 
 function home(message) {
@@ -85,17 +89,16 @@ function home(message) {
   stopCamera?.();
   stopCamera = null;
   if (saved) {
-    view("returning", "Disconnected", "Browser paired",
-      "Start the monitor on the phone, then connect here. You choose when to listen or watch.");
+    view("returning", "Disconnected", "Ready to connect",
+      "Start the monitor on the phone, then connect here. Sound, video and the alarm start off.");
   } else {
-    view("pair", "Not paired", "Pair this browser",
-      "On the phone, tap Start monitor or Start with video, then Pair a subscriber. Leave the QR code on screen.");
+    view("pair", "Not paired", "Pair this browser", "");
   }
   notice(message);
 }
 
 function terminal(message) {
-  view("terminal", "Pairing", "Use Pi invitation",
+  view("terminal", "Pairing", "Paste invitation",
     "While the phone shows the QR code, run this once over SSH on the Pi. Pair within two minutes.",
     "Cancel");
   notice(message);
@@ -105,26 +108,66 @@ function terminal(message) {
 const failures = {
   incompatible: "Incompatible Pi version. Update the Pi and refresh this tab.",
   ended: "Monitor stopped.",
-  away: "The phone is offline. Try Connect once the monitor is running.",
+  away: "The phone didn’t reply. Check that the monitor is running and try again.",
   unavailable: "Sound detection is unavailable. Check the monitor and reconnect.",
   changed: "The monitor started a different session. Select Connect to join it.",
-  revoked: "The monitor revoked this browser’s access.",
+  revoked: "The monitor revoked this browser’s access. Pair again to reconnect.",
   invalid: "Couldn’t verify the monitor. Check the pairing on your phone.",
-  timeout: "No fresh reply from the phone. Check the monitor and try connecting again.",
+  timeout: "The phone didn’t reply in time. Check the monitor and try connecting again.",
   lost: "Connection lost. Check the network and start the monitor.",
 };
 
 function alarmPanel(value) {
-  const state = value?.text || "Loss alarm off";
-  if (el("alarm-state").textContent !== state) el("alarm-state").textContent = state;
+  const { reason, blocked, ringing, silenced, recovered } = value || {};
+  const unavailable = !value && document.body.dataset.panel !== "metrics";
+  const state = !value ? "Off" : silenced ? "Silenced" : blocked ? "Blocked" : ringing ? "Ringing" : "On";
+  let hint = "Warns you if the phone stops replying or audio fails.";
+  if (unavailable) hint = "The alarm is off. You can turn it on once the phone reconnects.";
+  else if (silenced) hint = document.body.dataset.panel === "interrupted" ?
+    "This alarm is silent. Check the phone, then disconnect and start a new connection." :
+    "Silenced until the problem clears. The alarm stays on for future interruptions.";
+  else if (reason) hint = reason + (ringing ? ". Check the phone now." : ". Waiting for recovery.");
+  else if (recovered) hint = "Recovered. The alarm is still on for this connection.";
+  else if (value) hint = "Check that you heard both test tones. The alarm is on for this connection.";
+  if (blocked) hint = "Alarm audio blocked. Check this tab’s sound settings." + (reason ? " " + hint : "");
+
+  setText("alarm-state", state);
+  setText("alarm-hint", hint);
   el("loss").classList.toggle("alarm-warning", !!value?.warning);
-  el("silence").hidden = !value?.ringing;
+  el("loss").classList.toggle("armed", !!value);
+  el("alarm-actions").hidden = el("alarm-choices").hidden = unavailable;
+  el("resume-alarm").hidden = !blocked || link.alarm.context?.state === "running";
+  const justRang = ringing && el("silence").hidden;
+  const moveFocus = !ringing && document.activeElement === el("silence");
+  el("silence").hidden = !ringing;
   if (value && !el("delay").disabled) el("alarm-choices").open = false;
   el("delay").disabled = !!value;
+  el("alarm-lock").hidden = !value;
   el("power-alert").disabled = el("recovery-alert").disabled = !!value;
-  const title = value ? "Turn off alarm" : "Test & arm alarm";
-  if (el("arm").textContent !== title) el("arm").textContent = title;
-  el("loss").hidden = !value && document.body.dataset.panel !== "metrics";
+  setText("arm", value ? "Turn off alarm" : "Test & turn on");
+  el("arm").classList.toggle("secondary", !!value);
+  if (justRang) {
+    // A zoomed camera or expanded settings must never hide the silence action.
+    if (document.fullscreenElement === el("viewer")) document.exitFullscreen().catch(() => {});
+    el("tuning").open = false;
+    el("loss").scrollIntoView({ block: "nearest" });
+  }
+  if (moveFocus) el("arm").focus({ preventScroll: true });
+}
+
+function interruption(panel, status, title, detail) {
+  hideVideo();
+  el("power").hidden = el("audio").hidden = el("level").hidden = true;
+  el("tuning").open = false;
+  document.body.dataset.panel = panel;
+  document.body.classList.remove("sound-warning");
+  setText("status", status);
+  setText("title", title);
+  setText("detail", detail);
+  setText("rtt", "—");
+  el("audio-debug").hidden = true;
+  el("elapsed").hidden = false;
+  if (!link.alarm.armed) alarmPanel(null);
 }
 
 function connect(device, ticket = "") {
@@ -134,16 +177,12 @@ function connect(device, ticket = "") {
   el("session-report").hidden = true;
   el("session-report").open = false;
   el("alarm-choices").open = false;
-  el("power-choice").hidden = el("monitor-power").hidden = true;
+  el("power-choice").hidden = el("power").hidden = true;
   el("power-alert").checked = prefs.power;
   el("recovery-alert").checked = prefs.recovery;
   el("versions").hidden = true;
   el("audio-debug").hidden = true;
   debugPanel();
-  // Move the preferred action only between sessions, never under a pointer.
-  const row = document.querySelector(".modes");
-  for (const [id] of modes) row.append(el(id));
-  row.prepend(el(modes.find(([, mode]) => mode === prefs.mode)[0]));
   alarmPanel(null);
   el("tuning").open = false;
   el("confirmation").textContent = "";
@@ -168,18 +207,19 @@ function connect(device, ticket = "") {
       el("session-report").hidden = false;
       setText("session-totals", value);
     } else if (state === "power") {
-      el("power-choice").hidden = el("monitor-power").hidden = !value;
+      el("power-choice").hidden = el("power").hidden = !value;
       if (value) {
         const label = value.plugged ? "Plugged in" : value.low ? "Low battery" : "Unplugged";
-        setText("monitor-power", "Monitor battery " + value.percent + "% · " + label);
-        el("monitor-power").classList.toggle("low", value.low);
+        setText("monitor-power", value.percent + "% · " + label);
+        el("power").classList.toggle("low", value.low);
+        el("power").classList.toggle("plugged", value.plugged);
       }
     } else if (state === "waiting") {
       view("comparison", "Pairing", "Compare both screens",
         "Check all four groups on the phone. If they match, tap Codes match · Approve. Otherwise tap Reject.", "Cancel");
       el("fingerprint").textContent = device.fingerprint;
     } else if (state === "verifying") {
-      view("pending", "Connecting", "Verifying monitor…", "Waiting for a signed reply.", "Cancel");
+      view("pending", "Connecting", "Verifying monitor…", "Waiting for the phone to reply.", "Cancel");
     } else if (state === "connected") {
       if (!saved) {
         saved = device;
@@ -188,10 +228,10 @@ function connect(device, ticket = "") {
         });
       }
       if (document.body.dataset.panel !== "metrics") {
-        view("metrics", "Connected", "Monitor connected",
-          "Keep this tab visible and your device awake.", "Disconnect");
+        nameLabel();
+        view("metrics", "Connected", "Connected", "", "Disconnect");
+        if (!link.alarm.armed) alarmPanel(null);
       }
-      el("loss").hidden = false;
       el("rtt").textContent = value + " ms";
       el("age").textContent = "Just now";
     } else if (state === "alarm") {
@@ -199,17 +239,11 @@ function connect(device, ticket = "") {
     } else if (state === "alarmError") {
       notice("Couldn’t start the alarm. Check this tab’s sound settings.");
     } else if (state === "unconfirmed") {
-      el("monitor-power").hidden = true;
-      hideVideo();
-      el("tuning").open = false;
-      document.body.dataset.panel = "interrupted";
-      el("audio").hidden = true;
-      el("status").textContent = "Disconnected";
-      el("title").textContent = "Check the monitor";
-      el("detail").textContent = failures[value] || "The session ended without confirmation. Disconnect and check the phone.";
-      el("rtt").textContent = "—";
+      interruption("interrupted", "Disconnected", "Check the phone",
+        value === "ended" ? "The connection ended. We couldn’t confirm that someone stopped the monitor." :
+          failures[value] || "The connection ended unexpectedly. Check the monitor before reconnecting.");
     } else if (state === "playbackError") {
-      notice("Couldn’t open audio. Check this tab’s sound settings and try Listen again.");
+      notice("Couldn’t open audio. Check this tab’s sound settings and try again.");
     } else if (state === "videoError") {
       notice("Couldn’t open video. Check this browser and try again.");
     } else if (state === "frame") {
@@ -221,16 +255,14 @@ function connect(device, ticket = "") {
       if (document.body.dataset.panel !== "metrics") return;
       el("audio").hidden = !value;
       if (!value) {
-        el("detail").textContent = "Standby only. For audio, use Start monitor on the phone and check the Pi update.";
+        setText("title", "Standby only");
+        setText("detail", "For room sound, choose Start monitor on the phone.");
         return;
       }
-      const { warning, label, level } = value;
-      if (warning !== document.body.classList.contains("sound-warning")) {
-        document.body.classList.toggle("sound-warning", warning);
-        el("title").textContent = warning ? "Check audio" : "Monitor connected";
-        el("detail").textContent = warning ? "The phone is still replying." : "Keep this tab visible and your device awake.";
-      }
-      if (el("mic").textContent !== label) el("mic").textContent = label;
+      const { warning, label, level, sound } = value;
+      document.body.classList.toggle("sound-warning", warning);
+      setText("title", warning ? "Check audio" : sound.mode === "idle" ? "Room sound is off" : label);
+      setText("detail", warning ? label : "");
       const debug = link.listener.diagnostics(el("connection").open && value.sound.mode === "live");
       el("audio-debug").hidden = !debug;
       setText("audio-debug", debug);
@@ -238,30 +270,16 @@ function connect(device, ticket = "") {
       el("level").hidden = !value.sound.expecting || warning;
       el("level").value = Math.max(0, 60 + 20 * Math.log10(Math.max(.001, level)));
     } else if (state === "retrying") {
-      el("monitor-power").hidden = true;
-      hideVideo();
-      el("tuning").open = false;
-      el("audio").hidden = true;
-      document.body.dataset.panel = "retrying";
-      el("loss").hidden = !link?.alarm.armed;
-      el("status").textContent = "Reconnecting";
-      el("title").textContent = "Connection interrupted";
-      el("detail").textContent = "Retrying automatically. Waiting for a fresh reply from the phone.";
-      el("rtt").textContent = "—";
-      el("retries").textContent = String(value);
+      interruption("retrying", "Reconnecting", "Connection interrupted",
+        "Trying to reconnect automatically. Check the phone if this continues.");
+      setText("retries", String(value));
     } else if (state === "age") {
       recordGap(value);
-      el("age").textContent = value < 1000 ? "Just now" : Math.floor(value / 1000) + " s ago";
+      const age = value < 1000 ? "Just now" : Math.floor(value / 1000) + " s ago";
+      setText("age", age);
+      setText("elapsed", "Last reply · " + age);
       if (value >= warningMs && document.body.dataset.panel === "metrics") {
-        el("monitor-power").hidden = true;
-        hideVideo();
-        el("audio").hidden = true;
-        el("tuning").open = false;
-        document.body.dataset.panel = "stale";
-        el("loss").hidden = !link?.alarm.armed;
-        el("status").textContent = "Delayed";
-        el("title").textContent = "Reply overdue";
-        el("detail").textContent = "No fresh reply for five seconds. Still checking…";
+        interruption("stale", "Delayed", "Phone isn’t replying", "Still checking the connection…");
       }
     } else {
       link = null;
@@ -318,24 +336,36 @@ el("invitation").onkeydown = event => {
 };
 el("scan").onclick = () => {
   view("camera", "Scanning", "Scan the QR code",
-    "Hold the phone up to your webcam. Fit the entire QR code inside the square. Frames stay in this tab.", "Cancel");
+    "Hold the phone up to the camera. Fit the whole code inside the square.", "Cancel");
   stopCamera = scan(lens.querySelector("video"), pair, home);
 };
 el("arm").onclick = async () => {
   notice();
-  el("arm").disabled = true;
+  if (el("arm").getAttribute("aria-disabled") === "true") return;
+  el("arm").setAttribute("aria-disabled", "true");
   try {
     await link?.toggleAlarm(Number(el("delay").value), {
       power: el("power-alert").checked, recovery: el("recovery-alert").checked,
     });
   }
-  finally { el("arm").disabled = false; }
+  finally { el("arm").removeAttribute("aria-disabled"); }
+};
+el("resume-alarm").onclick = async () => {
+  const current = link;
+  const context = current?.alarm.context;
+  if (!context) return;
+  try {
+    await context.resume();
+    if (link === current && context === current.alarm.context) current.tick();
+  } catch {
+    notice("Couldn’t enable the alarm sound. Check this tab’s sound settings.");
+  }
 };
 el("silence").onclick = () => link?.acknowledge();
 const modes = [
-  ["listen", "live", "Listen", "Stop listening"],
-  ["automatic", "auto", "Listen on sound", "Stop auto"],
-  ["notify", "notify", "Alert only", "Stop alerts"],
+  ["listen", "live"],
+  ["automatic", "auto"],
+  ["notify", "notify"],
 ];
 
 function setText(id, text) {
@@ -343,19 +373,20 @@ function setText(id, text) {
 }
 
 function soundPanel(sound) {
-  const preferred = sound.enabled ? prefs.mode : "live";
   el("volume-row").hidden = !["live", "auto"].includes(sound.mode);
-  for (const [id, mode, start, stop] of modes) {
-    const active = sound.mode === mode;
-    el(id).hidden = mode !== "live" && !sound.enabled;
-    el(id).classList.toggle("outline", !active && (mode !== preferred || sound.mode !== "idle"));
-    el(id).setAttribute("aria-pressed", String(active));
-    setText(id, active ? stop : start);
+  for (const [id, mode] of modes) {
+    const button = el(id);
+    button.hidden = mode !== "live" && !sound.enabled;
+    const pressed = String(sound.mode === mode);
+    if (button.getAttribute("aria-pressed") !== pressed) button.setAttribute("aria-pressed", pressed);
   }
   el("tuning").hidden = !sound.enabled;
-  const note = sound.mode === "notify" ? "One chime per event. Room audio stays on the phone." :
-    sound.mode === "auto" ? "Playback includes up to 5 seconds before the trigger." : "";
-  el("mode-note").hidden = !note;
+  const last = modes.find(([, mode]) => mode === prefs.mode);
+  let note = last && !el(last[0]).hidden ? "Last used · " + el(last[0]).textContent.trim() :
+    sound.enabled ? "Auto listen plays room audio when there’s noise. Alert only plays a chime." : "Tap Listen live to hear the room.";
+  if (sound.mode === "live") note = "Tap Listen live again to stop.";
+  if (sound.mode === "auto") note = "Includes up to 5 seconds before the noise. Tap again to stop.";
+  if (sound.mode === "notify") note = "Alerts this session · " + sound.alerts + ". Tap Alert only again to stop.";
   setText("mode-note", note);
   if (!sound.enabled) return;
   const [threshold, duration, quiet] = sound.options;
@@ -363,7 +394,7 @@ function soundPanel(sound) {
   if (el("tuning").open) {
     el("room").value = sound.level;
     setText("room-peak", sound.level === -96 ? "Waiting for level…" :
-      "Room peak " + sound.level + " dBFS · Slide left for quieter sounds");
+      "Room level · " + sound.level + " dBFS");
     if (sound.pending) setText("confirmation", "Waiting for the monitor…");
     else if (el("confirmation").textContent === "Waiting for the monitor…")
       setText("confirmation", "Applied on the monitor");
@@ -373,13 +404,14 @@ function soundPanel(sound) {
 for (const [id, mode] of modes) {
   el(id).onclick = async () => {
     notice();
-    for (const [target] of modes) el(target).disabled = true;
+    if (link?.changing) return;
+    for (const [target] of modes) el(target).setAttribute("aria-disabled", "true");
     try {
       const current = link;
       await current?.choose(mode);
       if (current && current === link && current.sound.mode === mode) remember({ mode });
     }
-    finally { for (const [target] of modes) el(target).disabled = false; }
+    finally { for (const [target] of modes) el(target).removeAttribute("aria-disabled"); }
   };
 }
 el("tuning").ontoggle = () => {
@@ -404,7 +436,7 @@ el("apply-sound").onclick = () => {
 };
 el("connect").onclick = () => connect(saved);
 el("forget").onclick = async () => {
-  if (!confirm("Remove this browser’s key? Revoke the subscriber on the phone before pairing again.")) return;
+  if (!confirm("Forget this pairing? To pair again, first remove this browser on the monitor phone.")) return;
   try {
     await storage.forget();
     saved = null;
@@ -414,8 +446,14 @@ el("forget").onclick = async () => {
   }
 };
 el("cancel").onclick = () => link ? link.close() : home();
-el("watch").onclick = () => link?.watch();
-el("stop-video").onclick = () => link?.stopWatching();
+el("watch").onclick = async () => {
+  await link?.watch();
+  if (!el("viewer").hidden) el("stop-video").focus({ preventScroll: true });
+};
+el("stop-video").onclick = () => {
+  link?.stopWatching();
+  el("watch").focus({ preventScroll: true });
+};
 const canWatch = () => !document.hidden || document.pictureInPictureElement === el("floating-view");
 el("floating-view").addEventListener("leavepictureinpicture", () => {
   if (document.hidden) link?.stopWatching();

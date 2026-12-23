@@ -21,7 +21,7 @@ export function controls(value) {
     delay: [10, 15, 30, 60].includes(value?.delay) ? value.delay : 15,
     power: value?.power !== false,
     recovery: value?.recovery === true,
-    mode: ["live", "auto", "notify"].includes(value?.mode) ? value.mode : "live",
+    mode: ["live", "auto", "notify"].includes(value?.mode) ? value.mode : null,
     name: typeof value?.name === "string" ? value.name.replace(/[\p{Cc}\p{Cf}]/gu, "").trim().slice(0, 32) : "",
   };
 }

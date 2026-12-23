@@ -118,7 +118,7 @@ export class Sound {
     const state = listener.status(mic);
     if (mic === "ok" || mic === "unchecked") {
       if (this.mode === "notify") {
-        state.label = this.active ? "Sound detected · Alert " + this.alerts : "Alerts only · " + this.alerts + " this session";
+        state.label = this.active ? "Sound detected" : "Alerts only";
         if (this.chime?.state !== "running" || this.blocked) {
           state.label = "Alert sound blocked · Turn alerts off and on";
           state.warning = true;
@@ -128,7 +128,7 @@ export class Sound {
         state.warning = false;
         state.level = 0;
       } else if (this.mode === "auto" && listener.last && !state.warning) {
-        state.label = "Playing event · Up to 5 s behind";
+        state.label = "Playing audio";
       }
     }
     return { ...state, sound: this };

@@ -12,7 +12,7 @@ export const micStates = new Map([
   ["unchecked", "Microphone active · mute status unknown"],
   ["starting", "Starting microphone…"],
   ["muted", "Android has silenced the microphone"],
-  ["stalled", "Microphone stopped delivering samples"],
+  ["stalled", "The phone’s microphone stopped sending sound"],
   ["error", "Microphone unavailable · restart on the phone"],
 ]);
 
@@ -228,10 +228,10 @@ export class Listener {
     let label = micStates.get(mic), warning = !healthy, level = 0;
     if (enabled && healthy) {
       if (this.context.state !== "running") {
-        label = "Playback paused · stop and tap Listen again";
+        label = "Playback paused. Turn room sound off and back on.";
         warning = true;
       } else if (Date.now() - (this.last || this.since) > 1500) {
-        label = "No fresh audio";
+        label = "Audio stopped arriving";
         warning = true;
       } else if (this.last) {
         label = "Listening live";

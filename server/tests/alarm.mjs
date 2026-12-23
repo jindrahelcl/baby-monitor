@@ -34,7 +34,7 @@ async function checkDelay(seconds) {
   alarm.acknowledge();
   for (const state of ["starting", "muted", "stalled", "error", null]) {
     const status = sample(ms + 8000, t + ms + 8000, state);
-    assert.ok(status.warning && !status.ringing && status.text.includes("Silenced"));
+    assert.ok(status.reason && !status.ringing && status.silenced);
   }
   assert.equal(pulses, 3);
   assert.equal(sample(ms + 9000, t + ms + 9000, "ok", true).warning, true);
@@ -46,13 +46,13 @@ async function checkDelay(seconds) {
   assert.equal(sample(a + ms, t + a + ms, "ok", true, t + a).ringing, true);
   assert.equal(pulses, 4);
   const b = a + ms + 10;
-  assert.ok(sample(b, t + b, "unchecked", true, t + b).text.includes("Recovered"));
+  assert.ok(sample(b, t + b, "unchecked", true, t + b).recovered);
   assert.equal(sample(b + 1, t + b, "muted").warning, true);
   assert.equal(sample(b + ms, t + b + ms, "error").ringing, false);
   assert.equal(sample(b + ms + 1, t + b + ms, "error").ringing, true);
   assert.equal(pulses, 5);
   alarm.context.state = "suspended";
-  assert.ok(sample(b + ms + 2, t + b + ms + 2).text.includes("blocked"));
+  assert.ok(sample(b + ms + 2, t + b + ms + 2).blocked);
   alarm.stop();
   assert.equal(sample(b + ms + 3, null), null);
 }
@@ -80,7 +80,7 @@ async function checkLongSession() {
       alarms.push(phase);
       if (offline) alarm.acknowledge();
     }
-    if (phase > 613000 && offline) assert.ok(!result.ringing && result.text.includes("Silenced"));
+    if (phase > 613000 && offline) assert.ok(!result.ringing && result.silenced);
     if (!offline && !muted && !missing && !switching) assert.ok(!result.warning);
     ringing = result.ringing;
   }

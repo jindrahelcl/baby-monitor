@@ -1,178 +1,294 @@
 :root {
-  color-scheme: dark;
-  --sky: #0e1c22;
-  --surface: #192d35;
+  color-scheme: light;
+  --night: #10262e;
+  --ink: #16373a;
+  --teal: #14594f;
+  --muted: #536868;
+  --paper: #fcfbf6;
+  --line: #d3ddda;
   --mint: #a5f0cc;
-  --text: #f0f8f6;
-  --subtle: #b4cbd0;
-  --warm: #ffcd91;
-  font: 16px/1.55 system-ui, sans-serif;
-  background: var(--sky);
-  color: var(--text);
+  --pale: #d2f6e3;
+  --amber: #ffce88;
+  --warning: #90451d;
+  --subtle: #b6cccb;
+  font: 100%/1.48 -apple-system, BlinkMacSystemFont, "Segoe UI", "Open Sans", sans-serif;
+  background: var(--night);
+  color: var(--ink);
+  accent-color: var(--teal);
 }
 * { box-sizing: border-box }
-[hidden] { display: none !important }
-body { margin: 0 }
-.page {
-  width: min(1056px, 91%);
-  margin: auto;
+[hidden], p:empty { display: none !important }
+body, p, h1, h2, dl, dd { margin: 0 }
+body {
   min-height: 100svh;
+  background: radial-gradient(ellipse at 32% 38%, #204551, transparent 70%);
+}
+.page { max-width: 1152px; margin: auto; padding: clamp(18px, 5svh, 64px) 32px 18px }
+header, footer, .brand, .host, #status, .monitor, #power, .headline, .alarm-row, #alarm-actions,
+.name-row, .ends, .volume, .intervals, summary, button { display: flex; align-items: center; gap: 10px }
+header, footer, .tools { color: var(--subtle) }
+header { min-height: 44px; margin-bottom: 20px; gap: 22px }
+.brand { color: var(--paper); font-size: 1.24rem; font-weight: 650; letter-spacing: -.035em; margin-right: auto }
+#status { font-size: .92rem; font-weight: 550; gap: 9px }
+#status::before { content: ""; height: 8px; width: 8px; border-radius: 50%; background: currentColor }
+[data-panel=metrics] #status { color: var(--mint) }
+:is([data-panel=stale], [data-panel=retrying], [data-panel=interrupted]) #status { color: var(--amber) }
+#cancel, #viewer button {
+  background: transparent;
+  border: 1px solid #ffffff50;
+  color: var(--paper);
+  min-height: 42px;
+  padding: 8px 18px;
+  font-size: .875rem;
+  font-weight: 550;
+  border-radius: 24px;
+}
+main {
+  display: grid;
+  grid-template-columns: minmax(0, .94fr) minmax(0, 1.06fr);
+  border-radius: 28px;
+  background: var(--paper);
+  box-shadow: 0 15px 48px #020d162e;
+}
+.picture {
+  position: relative;
+  min-height: clamp(488px, 66svh, 580px);
+  border-radius: 27px 0 0 27px;
+  overflow: hidden;
+  background: #193444;
+  color: var(--paper);
+}
+#scene { position: absolute; width: 100%; height: 100%; object-fit: cover; object-position: 46% 52% }
+#watch, #camera-warning {
+  position: absolute;
+  bottom: 7%;
+  left: 50%;
+  transform: translateX(-50%);
+  color: var(--paper);
+  background: #0f2c37e6;
+  border: 1px solid #e4fff660;
+  border-radius: 28px;
+  padding: 12px 24px;
+  white-space: nowrap;
+}
+#watch svg { color: var(--mint) }
+#camera-warning {
+  white-space: normal;
+  width: max-content;
+  max-width: 90%;
+  font-size: .86rem;
+  text-align: center;
+  border-color: transparent;
+  padding: 9px 16px;
+}
+.lens { position: absolute; inset: 0; display: grid; place-items: center; background: #0d1e29dd }
+.lens video { width: 87%; aspect-ratio: 1; border-radius: 18px; object-fit: cover; background: var(--night); border: 2px solid var(--mint) }
+.content {
   display: flex;
   flex-direction: column;
   justify-content: center;
-  padding: 38px 0;
-  gap: 25px;
+  padding: clamp(30px, 4vw, 58px);
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
-header, footer, .host, .brand, #status, button { display: flex; align-items: center }
-header, footer { justify-content: space-between; gap: 12px }
-.brand { font-size: 1.28rem; line-height: 1.15; font-weight: 650; letter-spacing: -.033em; gap: 12px }
-#status, footer { font-size: .9rem; color: var(--subtle) }
-#status { gap: 10px; white-space: nowrap }
-#status::before { content: ""; width: 8px; height: 8px; background: currentColor; border-radius: 50% }
-[data-panel=metrics] #status, [data-panel=metrics] h1 { color: var(--mint) }
-:is([data-panel=stale], [data-panel=retrying]) :is(#status, h1), #notice { color: var(--warm) }
-main {
-  display: grid;
-  grid-template-columns: 54% 46%;
-  min-height: 530px;
-  overflow: hidden;
-  border-radius: 30px;
-  background: var(--surface);
-  box-shadow: 0 15px 50px #010e151f;
+.monitor, .headline, .ends { justify-content: space-between }
+.monitor { flex-wrap: wrap; gap: 5px 12px; margin-bottom: 12px }
+.overline { text-transform: uppercase; letter-spacing: .14em; color: var(--teal); font-weight: 700; font-size: .78rem }
+#power { font-size: .84rem; color: var(--muted); gap: 7px; font-variant-numeric: tabular-nums }
+#power svg { width: 19px }
+#power:not(.plugged) path { display: none }
+#power.low { color: var(--warning); font-weight: 650 }
+h1 {
+  font: 500 clamp(2.25rem, 3.8vw, 3.2rem)/1.1 Georgia, "Liberation Serif", serif;
+  letter-spacing: -.035em;
+  text-wrap: balance;
 }
-.content { min-width: 0; align-self: center; padding: 52px clamp(36px, 5vw, 72px) }
-.picture { position: relative; overflow: hidden; background: #193444 }
-#scene { position: absolute; width: 100%; height: 100%; object-fit: cover; object-position: 55% center }
-.lens { position: absolute; inset: 0; display: grid; place-items: center; background: #0d1e29dd }
-video { width: 88%; aspect-ratio: 1; border-radius: 22px; object-fit: cover; background: #101c20; border: 2px solid var(--mint) }
-h1 { font-size: clamp(2.1rem, 3.65vw, 2.98rem); line-height: 1.07; letter-spacing: -.047em; margin: 12px 0 18px; font-weight: 650 }
-p { margin: 0; color: var(--subtle); text-wrap: pretty; font-size: 1.045rem }
-#label { font-size: .74rem; font-weight: 700; text-transform: uppercase; letter-spacing: .16em; color: var(--mint) }
-#notice { margin-top: 16px; font-size: .96rem }
-section { margin-top: 32px }
-button, input {
-  width: 100%;
-  min-height: 52px;
-  border-radius: 14px;
+h2 { font-size: 1.14rem; letter-spacing: -.025em; font-weight: 650; line-height: 1.25 }
+#detail { margin-top: 16px; color: var(--muted); max-width: 44ch; text-wrap: pretty }
+#elapsed { color: var(--muted); font-size: .9rem; margin-top: 8px; font-variant-numeric: tabular-nums }
+#notice, #versions {
+  color: var(--warning);
+  background: #ffeccc;
+  border-radius: 12px;
+  padding: 10px 14px;
+  font-size: .92rem;
+  margin-top: 14px;
+}
+:is([data-panel=stale], [data-panel=retrying], [data-panel=interrupted], .sound-warning) h1,
+.sound-warning #detail, #forget { color: var(--warning) }
+.visually-hidden { position: absolute; clip-path: inset(50%); width: 1px; height: 1px; overflow: hidden }
+svg { flex: none; width: 21px; height: 21px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round; stroke-linejoin: round }
+
+/* Actions and disclosures */
+button, select, input { color: inherit; font: inherit; min-width: 0; margin: 0 }
+button, summary, select, input[type=range], input[type=checkbox] { cursor: pointer; -webkit-tap-highlight-color: transparent }
+button {
+  background: var(--teal);
+  color: white;
+  font-weight: 620;
   border: 1px solid transparent;
-  background: var(--mint);
-  color: #0c302d;
-  font: 620 1rem/1.25 system-ui, sans-serif;
-  padding: 12px 14px;
+  border-radius: 13px;
+  min-height: 48px;
+  justify-content: center;
+  padding: 11px 20px;
+  line-height: 1.25;
 }
-button { justify-content: center; gap: 10px; cursor: pointer; transition: background .15s, color .15s }
-button:hover { background: #c2ffdf }
-button:active { transform: translateY(1px) }
-button:focus-visible, input:focus-visible { outline: 3px solid var(--warm); outline-offset: 3px }
-svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linejoin: round; stroke-linecap: round }
-.outline { background: transparent; border-color: #47656e; color: var(--text); margin-top: 12px }
-.outline:hover { background: #29444c }
-.text { background: none; color: var(--subtle); font-size: .93rem; min-height: 42px; margin-top: 8px }
-.text:hover { color: var(--mint); background: none; text-decoration: underline }
-#cancel { margin-top: 26px }
-#terminal { margin-top: 16px }
-[data-panel=terminal] #cancel { margin-top: 10px }
-[data-panel=terminal] .content { padding-block: 36px }
-[data-panel=terminal] h1 { font-size: 2.25rem }
-[data-panel=terminal] #detail { font-size: 1rem }
-.command { margin-bottom: 16px; padding: 14px 16px 3px; border-radius: 12px; background: var(--sky) }
-code { font: .9rem/1.4 ui-monospace, monospace; overflow-wrap: anywhere; user-select: all; display: block }
-#copy { color: var(--mint); padding: 8px 0; margin: 0; justify-content: start; width: auto }
-label, dt, #comparison span { color: var(--subtle); font-size: .93rem }
-input { font-weight: 400; background: #0e2028; color: var(--text); margin: 6px 0 18px; border-color: #47656e }
-#fingerprint { display: block; font: 600 clamp(1.19rem, 2.2vw, 1.8rem)/1.4 ui-monospace, monospace; margin-top: 6px; color: var(--mint) }
-dl { display: grid; grid-template-columns: repeat(2, 1fr); gap: 16px; margin: 0 }
-dd { font-size: 1.45rem; margin: 4px 0 0; font-variant-numeric: tabular-nums }
-.host { gap: 8px; min-width: 0 }
-.host svg { width: 17px; height: 17px; flex-shrink: 0 }
-#host { font-weight: 500; overflow-wrap: anywhere }
-@media (max-width: 780px) {
-  .page { width: min(92%, 540px); gap: 18px; padding: 24px 0 }
-  main { grid-template-columns: 100%; min-height: 0; border-radius: 22px }
-  .picture { grid-row: 1; height: clamp(158px, 28vh, 220px) }
-  #scene { object-position: center 47% }
-  [data-panel=camera] .picture { height: auto; aspect-ratio: 1 }
-  [data-panel=terminal] .picture { display: none }
-  .content, [data-panel=terminal] .content { padding: 28px clamp(20px, 5vw, 32px) }
-  .brand { font-size: 1.06rem; gap: 8px }
-  .brand img { width: 28px; height: 28px }
-  #status { font-size: .8rem; gap: 6px }
-  section { margin-top: 24px }
-  footer { flex-direction: column; font-size: .81rem; gap: 4px; text-align: center }
-  p { font-size: 1rem }
+button.secondary, .modes button { background: transparent; border-color: #b4c8c3; color: var(--ink) }
+button.text { background: transparent; color: var(--teal); padding-inline: 0; font-size: .91rem }
+button:disabled, input:disabled, select:disabled { cursor: default }
+:focus-visible { outline: 3px solid #298bca; outline-offset: 3px }
+header :focus-visible, .picture :focus-visible, .tools :focus-visible { outline-color: var(--amber) }
+summary { color: var(--teal); font-weight: 600; font-size: .91rem; min-height: 44px; list-style: none }
+summary::-webkit-details-marker { display: none }
+summary::after {
+  content: "";
+  margin: 0 4px 4px auto;
+  width: 7px;
+  height: 7px;
+  transform: rotate(45deg);
+  border: solid currentColor;
+  border-width: 0 1.7px 1.7px 0;
 }
-:is([data-panel=metrics], [data-panel=stale], [data-panel=retrying]) .content { padding-block: 36px }
+details[open] > summary::after { transform: rotate(225deg); margin-block: 4px 0 }
+select, input:not([type]), input[type=password] {
+  background: white;
+  border: 1px solid #b4c8c3;
+  border-radius: 10px;
+  min-height: 44px;
+  padding: 8px 11px;
+}
+select { padding-right: 6px; font-size: 1rem; font-weight: 550; color: var(--ink) }
+select:disabled { background: #ebefea; border-color: transparent; opacity: 1 }
+#pair, #terminal, #returning, #comparison { margin-top: 28px }
+#pair button, #request, #connect, #apply-sound, #invitation { width: 100% }
+#pair button + button, #request, #manage { margin-top: 12px }
+ol { list-style: none; margin: 0 0 28px; padding: 0; counter-reset: step }
+li { display: flex; align-items: flex-start; gap: 14px; counter-increment: step; line-height: 1.55 }
+li + li { margin-top: 14px }
+li::before {
+  content: counter(step);
+  background: #e5eeea;
+  color: var(--teal);
+  display: grid;
+  place-items: center;
+  font-size: .87rem;
+  font-weight: 650;
+  flex: 0 0 28px;
+  height: 28px;
+  border-radius: 50%;
+}
+.command { background: #ebefea; border-radius: 12px; padding: 16px 16px 0; margin-bottom: 20px }
+code { user-select: all; font-size: .86rem }
+#manage label, #terminal label { display: block; margin: 10px 0 6px; font-size: .91rem }
+.name-row input { flex: 1 }
+#fingerprint { display: block; margin-top: 6px; font: 600 clamp(1.13rem, 2.4vw, 1.8rem) monospace }
+
+/* Sound */
+.content:has(> #metrics:not([hidden])) { padding-block: 32px 24px }
 #metrics { margin-top: 20px }
-#metrics dl { gap: 12px 20px }
-#metrics dd { margin: 0; font-size: 1.25rem }
-#metrics:not([hidden]) ~ #cancel { margin-top: 20px }
-#audio { margin-bottom: 22px }
-.sound { display: flex; align-items: center; gap: 10px; min-height: 28px; color: var(--mint); margin-bottom: 14px }
-.sound svg { flex: 0 0 22px }
-.sound-warning .sound, .sound-warning[data-panel=metrics] h1, .sound-warning[data-panel=metrics] #status { color: var(--warm) }
-#level { margin-left: auto; width: min(40%, 9rem); height: 15px; border: 0; background: transparent }
-#level::-webkit-meter-bar { background: #0e2028; border: 0 }
-#level::-webkit-meter-optimum-value { background: var(--mint); border-radius: 6px }
-#level::-moz-meter-bar { background: var(--mint); border-radius: 6px }
-@media (max-width: 780px) {
-  :is([data-panel=metrics], [data-panel=stale], [data-panel=retrying]) .picture { height: clamp(68px, 13svh, 115px) }
-  :is([data-panel=metrics], [data-panel=stale], [data-panel=retrying]) .content { padding-block: 24px }
-  :is([data-panel=metrics], [data-panel=stale], [data-panel=retrying]) #scene { object-position: center 27% }
-  #metrics dt { font-size: .85rem }
+#metrics h2, .modes button { text-wrap: balance }
+.modes { display: flex; gap: 10px }
+.modes button {
+  position: relative;
+  flex: 1;
+  flex-direction: column;
+  min-height: 92px;
+  font-weight: 620;
+  padding: 14px 3px;
+  font-size: .96rem;
+  border-radius: 16px;
+  border-color: #c8d6d1;
 }
-#loss { margin: 18px 0 20px; padding: 14px 0 18px; border-block: 1px solid #37515a }
-.alarm-row, .alarm-actions { display: flex; align-items: center; gap: 10px }
-.alarm-row svg { width: 20px; flex-shrink: 0 }
-#alarm-state { font-size: .96rem; text-wrap: pretty }
-#delay { margin-left: auto; font: inherit; font-size: .91rem; padding: 6px; background: var(--sky); color: var(--text); border: 1px solid #47656e; border-radius: 9px }
-#delay:disabled { opacity: 1; background: transparent; border-color: transparent; color: var(--subtle) }
-#delay:focus-visible { outline: 2px solid var(--mint); outline-offset: 3px }
-.alarm-actions button { min-height: 42px; margin: 12px 0 0; padding-block: 9px; font-size: .95rem }
-#silence { background: var(--warm); color: var(--sky) }
-.alarm-warning .alarm-row, [data-panel=interrupted] :is(#status,h1) { color: var(--warm) }
-@media (min-width: 781px) {
-  body:has(#metrics:not([hidden])) .page { padding-block: 24px; gap: 18px }
-  #metrics:not([hidden]) ~ #cancel { margin-top: 15px; min-height: 44px }
-  body:has(#metrics:not([hidden])) .content { padding-block: 30px }
-  #metrics { margin-top: 15px }
-  #metrics dl { gap: 8px 18px }
+.modes svg { width: 29px; height: 29px; color: var(--teal); stroke-width: 1.85 }
+.modes button[aria-pressed=true] { border-color: var(--teal); background: var(--pale); box-shadow: inset 0 0 0 1px var(--teal) }
+.modes button[aria-pressed=true]::after {
+  content: "";
+  position: absolute;
+  right: 12px;
+  top: 8px;
+  border: solid var(--teal);
+  border-width: 0 2px 2px 0;
+  transform: rotate(45deg);
+  height: 9px;
+  width: 4px;
 }
-@media (max-width: 780px) {
-  body:has(#metrics:not([hidden])) .picture { display: none }
-  body:has(#metrics:not([hidden])) .content { padding-block: 20px }
-  .alarm-actions button { font-size: .88rem; padding-inline: 8px }
+#mode-note, #alarm-hint, #alarm-choices label, #alarm-lock, .tuning-body {
+  color: var(--muted);
+  font-size: .9rem;
+  line-height: 1.45;
 }
-.modes { display: flex; gap: 8px }
-.modes button { flex: 1 1 auto; margin: 0; width: auto; min-height: 46px; padding: 10px 8px; font-size: .94rem }
-#mode-note, #room-peak, #confirmation { font-size: .86rem; margin-top: 8px }
-#tuning { margin-top: 14px; font-size: .93rem }
-#tuning summary { cursor: pointer; color: var(--mint); font-weight: 580 }
-#applied { font-size: .85rem; font-weight: 450; color: var(--subtle); margin-left: 6px }
-.tuning-body { margin-top: 10px; padding: 15px 18px; border-radius: 16px; background: var(--sky) }
-.range { display: grid; align-items: center; margin: 4px 0 }
-.range > * { grid-area: 1/1; width: 100% }
-#room { height: 20px; pointer-events: none }
-#room::-webkit-meter-bar { border: none; background: #35535d }
-#room::-webkit-meter-optimum-value { background: var(--mint) }
-#room::-moz-meter-bar { background: var(--mint) }
-#threshold { margin: 0; padding: 0; border: 0; min-height: 31px; background: transparent; appearance: none; cursor: pointer }
-#threshold::-webkit-slider-thumb { appearance: none; width: 12px; height: 26px; border: 2px solid var(--sky); background: var(--warm); border-radius: 6px }
-#threshold::-moz-range-thumb { width: 10px; height: 25px; border: 2px solid var(--sky); background: var(--warm); border-radius: 6px }
-#threshold-value, #confirmation { color: var(--mint) }
-.intervals { display: flex; gap: 12px; margin-top: 14px }
-.intervals label { flex: 1 1 0; font-size: .86rem }
-.intervals select { display: block; width: 100%; margin-top: 5px; background: var(--surface); color: var(--text); font: inherit; border: 1px solid #47656e; border-radius: 9px; padding: 8px }
-#apply-sound { min-height: 40px; margin-top: 15px; padding: 8px; font-size: .95rem }
-#confirmation:empty { display: none }
-#metrics:has(#tuning:not([hidden])) #audio { margin-bottom: 14px }
-#metrics:has(#tuning:not([hidden])) #loss { margin: 12px 0 15px; padding-block: 12px }
-@media (max-width: 470px), (min-width: 781px) and (max-width: 980px) {
-  .modes button { font-size: .86rem }
-  #applied { display: block; margin: 2px 0 0 15px }
+#mode-note { margin: 12px 0 4px; text-wrap: pretty }
+.volume { font-size: .91rem; min-height: 44px; color: var(--teal) }
+.volume label { display: flex }
+.volume output { min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums }
+input[type=range] { height: 38px; width: 100%; padding: 0; flex: 1 }
+meter { width: 100%; height: 16px; border: 0; background: none }
+meter::-webkit-meter-bar { background: var(--line); border: 0 }
+meter::-webkit-meter-optimum-value { background: #3c9b78 }
+#level { flex: 0 1 74px; min-width: 32px }
+#tuning { margin-top: 3px }
+.tuning-body { padding-block: 4px 14px }
+.tuning-body label { color: var(--ink); font-weight: 600; display: block; margin-top: 16px }
+#threshold-value { float: right; font-weight: 450; font-variant-numeric: tabular-nums }
+.range { display: grid; margin-top: 4px }
+.range > * { grid-area: 1 / 1; align-self: center }
+#threshold { background: transparent; appearance: none; z-index: 1 }
+#threshold::-webkit-slider-thumb { appearance: none; width: 18px; height: 22px; background: var(--teal); border: 2px solid white; box-shadow: 0 0 0 1px var(--teal); border-radius: 6px }
+#threshold::-moz-range-thumb { background: var(--teal); border-radius: 6px; height: 22px; width: 18px; border: 2px solid white }
+.ends { font-size: .83rem }
+#room-peak { margin-top: 8px; font-variant-numeric: tabular-nums }
+.intervals { align-items: flex-end; gap: 15px; margin-bottom: 16px }
+.intervals label { flex: 1 }
+.intervals select { display: block; width: 100%; margin-top: 5px }
+.tuning-body button ~ p { margin-top: 8px; font-size: .86rem }
+#confirmation { color: var(--teal); font-weight: 650 }
+
+/* Connection alarm */
+#loss { border-top: 1px solid var(--line); padding-top: 20px; margin-top: 12px }
+#audio[hidden] + #loss { margin-top: 5px }
+.alarm-row { gap: 8px; flex-wrap: wrap }
+.alarm-row svg { width: 22px; height: 22px; color: var(--teal) }
+#alarm-state { margin-left: auto; font-size: .8rem; font-weight: 650; padding: 3px 12px; background: #e9ede9; color: var(--muted); border-radius: 22px }
+.armed #alarm-state { background: var(--pale); color: var(--teal) }
+.alarm-warning #alarm-state { color: #77300c; background: #ffe0ad }
+#alarm-hint { margin: 8px 0 15px; text-wrap: pretty }
+.alarm-warning #alarm-hint { color: var(--warning); font-weight: 560 }
+#alarm-actions { justify-content: space-between; flex-wrap: wrap; gap: 10px 16px }
+#alarm-actions label { display: flex; align-items: center; gap: 9px; color: var(--muted); font-size: .95rem }
+#arm { flex: 1; font-size: .97rem; min-height: 46px }
+#silence, #resume-alarm { flex: 0 0 100% }
+#silence { background: #96391e }
+#alarm-choices { margin-top: 6px }
+#alarm-choices label { display: flex; align-items: center; gap: 10px; min-height: 42px }
+#alarm-choices input { width: 18px; height: 18px; flex: none }
+#alarm-lock { margin: 3px 0 6px }
+
+/* Diagnostics */
+.tools { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 16px }
+.tools details { margin-top: 8px }
+.tools summary { color: var(--subtle); width: fit-content; font-weight: 500; font-size: .88rem }
+.tools summary::after { margin-left: 3px }
+.tools details + details { justify-self: end }
+.tools details[open] { justify-self: stretch }
+#session-report summary { margin-left: auto }
+#connection[hidden] + #session-report { justify-self: start }
+#connection[hidden] + #session-report summary { margin: 0 }
+#connection dl, #session-totals, #audio-debug {
+  padding: 16px;
+  background: #07171d70;
+  border-radius: 12px;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.6;
+  font-size: .86rem;
 }
-#watch { min-height: 44px; margin-top: 12px; padding: 8px }
-#watch[aria-pressed=true], #viewer button[aria-pressed=true] { border-color: var(--mint); color: var(--mint) }
-#camera-warning, #view-tip { color: var(--warm); font-size: .9rem; margin-top: 8px }
+#connection dl { display: grid; grid-template-columns: repeat(2, 1fr); gap: 10px }
+dd { font-size: 1rem; color: var(--paper) }
+#session-totals { white-space: pre-line }
+#audio-debug { display: block; margin-top: 8px; overflow-wrap: anywhere }
+footer { justify-content: space-between; flex-wrap: wrap; font-size: .81rem; color: #a8c1c2; margin-top: 14px }
+.host { display: inline }
+.host svg { width: 15px; height: 15px; vertical-align: -3px; margin-right: 4px }
+#host { font-weight: 500; overflow-wrap: anywhere }
 #viewer {
   position: absolute;
   inset: 0;
@@ -194,44 +310,94 @@ dd { font-size: 1.45rem; margin: 4px 0 0; font-variant-numeric: tabular-nums }
   content: ""; display: inline-block; vertical-align: 2px; margin-right: 8px;
   width: 8px; height: 8px; border-radius: 50%; background: currentColor;
 }
-#viewer[data-state=warning] #camera-status { color: var(--warm) }
+#viewer[data-state=warning] #camera-status { color: var(--amber) }
 #viewer button { width: auto; margin: 0; min-height: 42px; min-width: 42px; padding: 8px; border-radius: 12px }
 #viewer button:disabled { opacity: .44; cursor: default; background: transparent }
 #viewer #stop-video { margin-left: auto; font-size: .9rem; padding-inline: 12px; flex-shrink: 0 }
 #zoom-level { min-width: 3ch; text-align: center; font-variant-numeric: tabular-nums }
 #viewer #zoom-in { margin-right: auto }
 #view-tip { margin: 0; text-align: center }
-@media (max-width: 780px) {
-  body:has(#metrics:not([hidden])) .picture:has(#viewer:not([hidden])) { display: block; height: clamp(280px, 50svh, 475px) }
-  #viewer { gap: 8px }
-  .view-bar { gap: 5px }
+#view-tip { color: var(--amber); font-size: .88rem }
+@media (hover: hover) {
+  button:enabled:hover { background: #0c403c }
+  button.secondary:enabled:hover, button.text:hover, .modes button[aria-pressed=false]:enabled:hover { background: #ecf1ee }
+  .modes button[aria-pressed=true]:enabled:hover { background: #baeed5 }
+  #watch:hover, #cancel:hover, #viewer button:enabled:hover { background: #2e5460 }
+  summary:hover { text-decoration: underline; text-underline-offset: 3px }
+  #silence:hover { background: #712a15 }
 }
-
-#monitor-power { color: var(--subtle); font-size: .9rem; margin: 12px 0 0 }
-#monitor-power.low { color: var(--warm); font-weight: 600 }
-#alarm-choices, #session-report { margin-top: 12px; font-size: .88rem }
-#alarm-choices summary, #session-report summary { color: var(--mint); font-weight: 580; cursor: pointer }
-#alarm-choices label { display: flex; align-items: center; gap: 9px; margin: 10px 0 }
-#alarm-choices input { min-height: 0; width: 18px; height: 18px; padding: 0; margin: 0; accent-color: var(--mint); flex: none }
-#session-totals { line-height: 1.65; white-space: pre-line; font-variant-numeric: tabular-nums; margin: 8px 0 0 }
-
-#versions { margin-top: 12px; font-size: .9rem; color: var(--warm) }
-#label { overflow-wrap: anywhere }
-#manage, #connection { font-size: .9rem; margin-top: 12px }
-#manage { margin-top: 20px }
-#connection dl, #manage label { display: block; margin-top: 12px }
-#connection dl { display: grid }
-#manage summary, #connection summary { color: var(--mint); font-weight: 580; cursor: pointer }
-summary:focus-visible { outline: 2px solid var(--warm); outline-offset: 4px; border-radius: 4px }
-.name-row, .volume { display: flex; align-items: center; gap: 12px; margin-top: 8px }
-.name-row input, .name-row button { margin: 0; min-height: 46px; min-width: 0 }
-.name-row button { width: auto; flex: none }
-.volume { min-height: 36px }
-.volume label { font-size: .87rem }
-.volume output { font-size: .89rem; min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums }
-#volume { flex: 1; min-width: 44px; margin: 0; border: 0; padding: 0; min-height: 36px; accent-color: var(--mint); cursor: pointer }
-#audio-debug { font-variant-numeric: tabular-nums; color: var(--subtle); line-height: 1.6 }
-@media (max-width: 375px) {
-  .modes { flex-wrap: wrap }
-  .modes button:first-child { flex-basis: 100% }
+@media (max-width: 970px) {
+  .page { padding-inline: 20px }
+  main { grid-template-columns: minmax(0, .9fr) minmax(395px, 1.1fr) }
+  .content { padding-inline: 26px }
+  .modes button { font-size: .9rem }
+}
+@media (max-width: 760px) {
+  .page { max-width: 596px; padding: 12px 14px 20px }
+  header { gap: 12px; margin: 0 2px 12px }
+  .brand { font-size: 1.06rem; gap: 7px }
+  .brand img { width: 28px; height: 28px }
+  #status { font-size: .81rem; gap: 7px }
+  #cancel { min-height: 40px; padding-inline: 12px; font-size: .82rem }
+  main { display: block; border-radius: 21px }
+  .picture { min-height: 0; border-radius: 20px 20px 0 0; height: clamp(190px, 34svh, 300px) }
+  #scene { object-position: 50% 50% }
+  main:has(#metrics:not([hidden])) .picture { height: clamp(116px, 19svh, 208px) }
+  main:has(#metrics:not([hidden])) #scene { object-position: 50% 72% }
+  #watch { right: 14px; bottom: 14px; left: auto; transform: none; font-size: .86rem; padding: 8px 14px; min-height: 42px; gap: 8px }
+  #camera-warning { font-size: .79rem; padding: 6px 12px; max-width: 96%; bottom: 6% }
+  [data-panel=terminal] .picture { display: none }
+  [data-panel=camera] .picture { height: auto; aspect-ratio: 1 }
+  main:has(#metrics:not([hidden])) .picture:has(#viewer:not([hidden])) { height: clamp(310px, 51svh, 482px) }
+  #viewer { gap: 7px; padding: 10px }
+  .view-bar { gap: 5px }
+  .content { padding: 28px 24px }
+  .content:has(> #metrics:not([hidden])) { padding: 20px 21px 10px }
+  .monitor { margin-bottom: 8px }
+  h1 { font-size: 2.16rem }
+  #detail { font-size: .95rem; margin-top: 12px }
+  #metrics { margin-top: 15px }
+  #mode-note, #alarm-hint { font-size: .86rem; margin-top: 9px }
+  .modes { gap: 7px }
+  .modes button { min-height: 78px; font-size: .86rem; gap: 7px; padding: 12px 2px; border-radius: 12px }
+  .modes svg { height: 25px; width: 25px }
+  .modes button[aria-pressed=true]::after { top: 6px; right: 9px }
+  #loss { margin-top: 6px; padding-top: 16px }
+  #alarm-hint { margin-bottom: 12px }
+  #alarm-choices { margin-top: 3px }
+  .tools { gap: 4px }
+  .tools summary { font-size: .8rem; gap: 6px }
+  .tools:has([open]) { display: block }
+  .tools details { margin-top: 4px }
+  .tools:has([open]) #session-report summary { margin: 0 }
+  footer { margin-top: 8px; gap: 8px; font-size: .78rem }
+  #awake { order: -1 }
+  .host { font-size: .75rem }
+}
+@media (max-width: 490px) {
+  header:has(#cancel:not([hidden])) .brand { font-size: 0; gap: 0 }
+  header:has(#cancel:not([hidden])) .brand img { width: 32px; height: 32px }
+  #power { font-size: .8rem }
+  #watch { padding-inline: 12px }
+  .overline { font-size: .72rem }
+}
+@media (max-width: 380px) {
+  .page { padding-inline: 9px }
+  .content, .content:has(> #metrics:not([hidden])) { padding-inline: 15px }
+  h1 { font-size: 1.92rem }
+  h2 { font-size: 1rem }
+  .modes button { font-size: .8rem }
+  #level { flex-basis: 50px }
+  #alarm-actions { column-gap: 9px }
+  #arm { font-size: .89rem; padding-inline: 9px }
+  #alarm-actions label { font-size: .86rem; gap: 6px }
+  .tools summary { font-size: .76rem }
+  #fingerprint { font-size: 1.08rem }
+}
+@media (min-width: 761px) and (max-height: 790px) {
+  .page { padding-block: 14px }
+  header { margin-bottom: 12px }
+  footer { margin-top: 4px }
+  .tools details { margin-top: 4px }
+  .content:has(> #metrics:not([hidden])) { padding-block: 23px 14px }
 }

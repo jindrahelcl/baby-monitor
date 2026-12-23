@@ -3,7 +3,7 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="theme-color" content="#101d23">
+  <meta name="theme-color" content="#10262e">
   <title>Baby Monitor</title>
   <link rel="icon" href="/mark.svg">
   <link rel="stylesheet" href="/style.css">
@@ -15,23 +15,73 @@
     <header>
       <div class="brand"><img src="/mark.svg" alt="" width="34" height="34">Baby Monitor</div>
       <div id="status" role="status">Opening…</div>
+      <button id="cancel" hidden>Cancel</button>
     </header>
     <main>
+      <div class="picture">
+        <img id="scene" src="/night.svg" alt="">
+        <div class="lens" hidden><video muted playsinline aria-label="Scanner preview"></video></div>
+        <button id="watch" aria-controls="viewer" hidden>
+          <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="13" height="14" rx="3"/><path d="M15 10l7-4v12l-7-4"/></svg>
+          Watch video
+        </button>
+        <p id="camera-warning" role="status" hidden></p>
+        <div id="viewer" role="group" aria-label="Monitor camera" hidden>
+          <div class="view-bar">
+            <span id="camera-status" role="status">Waiting for video…</span>
+            <button id="stop-video">Stop video</button>
+          </div>
+          <div class="frame">
+            <canvas id="camera-view" width="640" height="480" aria-label="Live monitor video"></canvas>
+            <video id="floating-view" muted playsinline disableRemotePlayback hidden></video>
+          </div>
+          <div class="view-bar">
+            <button id="zoom-out" title="Zoom out" aria-label="Zoom out">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
+            </button>
+            <output id="zoom-level" aria-label="Zoom">1×</output>
+            <button id="zoom-in" title="Zoom in" aria-label="Zoom in">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
+            </button>
+            <button id="pip" title="Picture-in-picture" aria-label="Picture-in-picture" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9h3v3m-4-4 4 4"/><rect x="13" y="12" width="6" height="5"/></svg>
+            </button>
+            <button id="fullscreen" title="Fullscreen" aria-label="Fullscreen" hidden>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>
+            </button>
+          </div>
+          <p id="view-tip" hidden></p>
+        </div>
+      </div>
       <div class="content">
-        <p id="label">Browser subscriber</p>
-        <h1 id="title" tabindex="-1">Pair this browser</h1>
+        <div class="monitor">
+          <span class="overline" id="label">Browser setup</span>
+          <span id="power" hidden>
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="1" y="6" width="19" height="12" rx="3"/><path d="M23 10v4m-12-5-3 3h5l-3 3"/></svg>
+            <span class="visually-hidden">Monitor battery</span><span id="monitor-power" role="status"></span>
+          </span>
+        </div>
+        <div class="headline">
+          <h1 id="title" tabindex="-1" aria-live="polite">Pair this browser</h1>
+          <meter id="level" min="0" max="60" value="0" aria-label="Received sound level" hidden></meter>
+        </div>
         <noscript>Enable JavaScript to pair this browser.</noscript>
         <p id="detail"></p>
+        <p id="elapsed" hidden></p>
         <p id="notice" role="alert" hidden></p>
         <p id="versions" role="status" hidden></p>
         <section id="pair" hidden>
-          <button id="manual">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="20" height="14" rx="3"/><path d="M6 9l3 3-3 3m6 0h5"/></svg>
-            Use Pi invitation
-          </button>
-          <button id="scan" class="outline">
+          <ol>
+            <li><span>On the phone, tap <b>Start monitor</b> or <b>Start with video</b>.</span></li>
+            <li><span>Tap <b>Pair a subscriber</b> and leave the QR code on screen.</span></li>
+          </ol>
+          <button id="scan">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 8V3h5m8 0h5v5M3 16v5h5m8 0h5v-5M7 7h3v3H7zm7 0h3v3h-3zm-7 7h3v3H7zm7 0v3h3"/></svg>
-            Scan QR with webcam
+            Scan QR code
+          </button>
+          <button id="manual" class="secondary">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="4" width="14" height="17" rx="3"/><rect x="9" y="2" width="6" height="4" rx="1"/><path d="M9 11h6m-6 4h4"/></svg>
+            Paste invitation from Pi
           </button>
         </section>
         <section id="terminal" hidden>
@@ -45,45 +95,72 @@
           <button id="request">Request pairing</button>
         </section>
         <section id="comparison" hidden>
-          <span>Browser fingerprint</span>
+          <span class="overline">Code on this browser</span>
           <strong id="fingerprint"></strong>
+        </section>
+        <section id="returning" hidden>
+          <button id="connect">
+            Connect
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 12h16m-7-7 7 7-7 7"/></svg>
+          </button>
+          <details id="manage">
+            <summary>Manage monitor</summary>
+            <label for="monitor-name">Monitor name on this browser</label>
+            <div class="name-row">
+              <input id="monitor-name" maxlength="32" autocomplete="off" placeholder="Bedroom">
+              <button id="save-name" class="secondary">Save</button>
+            </div>
+            <button id="forget" class="text">Forget this browser</button>
+          </details>
         </section>
         <section id="metrics" hidden>
           <div id="audio" hidden>
-            <div class="sound">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10v4m4-8v12m5-15v18m5-15v12m4-8v4"/></svg>
-              <span id="mic" role="status"></span>
-              <meter id="level" min="0" max="60" value="0" aria-label="Received sound level" hidden></meter>
+            <div class="modes" role="group" aria-label="Room sound">
+              <button id="listen" aria-pressed="false">
+                <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M2 12v4M6 8v12m4-16v20m4-14v8m4-12v16m4-12v8m4-6v4"/></svg>
+                Listen live
+              </button>
+              <button id="automatic" aria-pressed="false" hidden>
+                <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M11 24a4 4 0 0 1-7-3m7 3c3-3 1-4 5-7A8 8 0 1 0 3 11m4.5-1a3.7 3.7 0 1 1 6 3.9c-2 2-1.6 4-4.2 4M7.4 14a2 2 0 0 1 1.8 3.9M21 7a7 7 0 0 1 0 8m3-11a12 12 0 0 1 0 14"/></svg>
+                Auto listen
+              </button>
+              <button id="notify" aria-pressed="false" hidden>
+                <svg viewBox="0 0 28 28" aria-hidden="true"><path d="M7 12a7 7 0 0 1 14 0c0 6 3 6 3 8H4c0-2 3-2 3-8Zm4 11a3.5 3.5 0 0 0 6 0M14 3v2"/></svg>
+                Alert only
+              </button>
             </div>
-            <div class="modes">
-              <button id="listen">Listen</button>
-              <button id="automatic" class="outline" hidden>Listen on sound</button>
-              <button id="notify" class="outline" hidden>Alert only</button>
-            </div>
+            <p id="mode-note"></p>
             <div class="volume" id="volume-row" hidden>
-              <label for="volume">Listening volume</label>
+              <label for="volume">
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-5v16l-5-5H3zm13 0q3 3 0 6m3-9q6 6 0 12"/></svg>
+                <span class="visually-hidden">Listening volume</span>
+              </label>
               <input id="volume" type="range" min="1" max="100" value="100">
               <output id="volume-value" for="volume">100%</output>
             </div>
-            <p id="mode-note" hidden></p>
             <details id="tuning" hidden>
-              <summary>Sound settings <span id="applied"></span></summary>
+              <summary>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 7h3m5 0h10M3 17h10m5 0h3"/><circle cx="8.5" cy="7" r="2.5"/><circle cx="15.5" cy="17" r="2.5"/></svg>
+                Sound settings
+              </summary>
               <div class="tuning-body">
-                <label for="threshold">Trigger above <output id="threshold-value"></output></label>
+                <p>These settings affect <b>Auto listen</b> and <b>Alert only</b> for everyone connected to this phone.</p>
+                <label for="threshold">Trigger level <output id="threshold-value" for="threshold"></output></label>
                 <div class="range">
                   <meter min="-60" max="-5" value="-60" id="room" aria-label="Room peak"></meter>
                   <input id="threshold" type="range" min="-60" max="-5" value="-35">
                 </div>
+                <div class="ends"><span>Quieter sounds</span><span>Louder sounds</span></div>
                 <p id="room-peak">Waiting for level…</p>
                 <div class="intervals">
-                  <label>Minimum sound
+                  <label>Sound lasts at least
                     <select id="duration">
                       <option value="200">0.2 s</option><option value="400">0.4 s</option>
                       <option value="800">0.8 s</option><option value="1200">1.2 s</option>
                       <option value="2000">2 s</option>
                     </select>
                   </label>
-                  <label>End after quiet
+                  <label>Stop after quiet
                     <select id="quiet">
                       <option value="2">2 s</option><option value="5">5 s</option><option value="10">10 s</option>
                       <option value="20">20 s</option><option value="30">30 s</option><option value="60">60 s</option>
@@ -92,102 +169,62 @@
                 </div>
                 <button id="apply-sound">Apply to monitor</button>
                 <p id="confirmation" role="status"></p>
+                <p>Current settings · <span id="applied"></span></p>
               </div>
             </details>
           </div>
-          <button id="watch" class="outline" aria-pressed="false" aria-controls="viewer" hidden>
-            <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="5" width="13" height="14" rx="3"/><path d="M15 10l7-4v12l-7-4"/></svg>
-            <span id="watch-label">Watch video</span>
-          </button>
-          <p id="camera-warning" role="status" hidden></p>
-          <p id="monitor-power" role="status" hidden></p>
           <div id="loss">
             <div class="alarm-row">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 10a7 7 0 0 1 14 0v3l2 4H3l2-4zm5 10q2 2 4 0M12 1v2"/></svg>
-              <span id="alarm-state" role="status">Loss alarm off</span>
-              <select id="delay" aria-label="Alarm delay">
-                <option value="10">10 s</option>
-                <option value="15" selected>15 s</option>
-                <option value="30">30 s</option>
-                <option value="60">60 s</option>
-              </select>
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 4 5v6q0 7 8 11 8-4 8-11V5zM8 12h2l2-4 2 7 1-3h1"/></svg>
+              <h2>Connection loss alarm</h2>
+              <span id="alarm-state" role="status">Off</span>
+            </div>
+            <p id="alarm-hint" role="alert"></p>
+            <div id="alarm-actions">
+              <button id="resume-alarm" hidden>Enable alarm sound</button>
+              <button id="silence" hidden>Silence this alarm</button>
+              <label>Delay
+                <select id="delay" aria-label="Alarm delay">
+                  <option value="10">10 s</option>
+                  <option value="15" selected>15 s</option>
+                  <option value="30">30 s</option>
+                  <option value="60">60 s</option>
+                </select>
+              </label>
+              <button id="arm" aria-describedby="alarm-hint">Test &amp; turn on</button>
             </div>
             <details id="alarm-choices">
               <summary>Alarm settings</summary>
-              <label id="power-choice" hidden><input id="power-alert" type="checkbox" checked> Monitor unplugged or battery at 20%</label>
-              <label><input id="recovery-alert" type="checkbox"> One short cue after alarm recovery</label>
+              <p id="alarm-lock" hidden>Turn off the alarm to change these settings.</p>
+              <label id="power-choice" hidden><input id="power-alert" type="checkbox" checked>Chime if unplugged or battery drops to 20%</label>
+              <label><input id="recovery-alert" type="checkbox">Chime when the connection recovers after an alarm</label>
             </details>
-            <div class="alarm-actions">
-              <button id="silence" hidden>Silence alarm</button>
-              <button id="arm" class="outline">Test &amp; arm alarm</button>
-            </div>
           </div>
-          <details id="connection">
-            <summary>Connection details</summary>
-            <dl>
-              <div><dt>Last reply</dt><dd id="age"></dd></div>
-              <div><dt>Round trip</dt><dd id="rtt"></dd></div>
-              <div><dt>Longest gap</dt><dd id="gap"></dd></div>
-              <div><dt>Browser retries</dt><dd id="retries"></dd></div>
-            </dl>
-            <small id="audio-debug" hidden></small>
-          </details>
         </section>
-        <section id="returning" hidden>
-          <button id="connect">Connect</button>
-          <details id="manage">
-            <summary>Manage monitor</summary>
-            <label for="monitor-name">Monitor name on this browser</label>
-            <div class="name-row">
-              <input id="monitor-name" maxlength="32" autocomplete="off" placeholder="Bedroom">
-              <button id="save-name" class="outline">Save</button>
-            </div>
-            <button id="forget" class="text">Forget this browser</button>
-          </details>
-        </section>
-        <details id="session-report" hidden>
-          <summary>Session report</summary>
-          <p id="session-totals"></p>
-        </details>
-        <button id="cancel" class="outline" hidden>Cancel</button>
-      </div>
-      <div class="picture">
-        <img id="scene" src="/night.svg" alt="">
-        <div class="lens" hidden><video muted playsinline aria-label="Scanner preview"></video></div>
-        <div id="viewer" role="group" aria-label="Monitor camera" hidden>
-          <div class="view-bar">
-            <span id="camera-status" role="status">Waiting for video…</span>
-            <button id="stop-video" class="outline">Stop video</button>
-          </div>
-          <div class="frame">
-            <canvas id="camera-view" width="640" height="480" aria-label="Live monitor video"></canvas>
-            <video id="floating-view" muted playsinline disableRemotePlayback hidden></video>
-          </div>
-          <div class="view-bar">
-            <button id="zoom-out" class="outline" title="Zoom out" aria-label="Zoom out">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"/></svg>
-            </button>
-            <output id="zoom-level" aria-label="Zoom">1×</output>
-            <button id="zoom-in" class="outline" title="Zoom in" aria-label="Zoom in">
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14M12 5v14"/></svg>
-            </button>
-            <button id="pip" class="outline" title="Picture-in-picture" aria-label="Picture-in-picture" hidden>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="4" width="20" height="16" rx="2"/><path d="M7 9h3v3m-4-4 4 4"/><rect x="13" y="12" width="6" height="5"/></svg>
-            </button>
-            <button id="fullscreen" class="outline" title="Fullscreen" aria-label="Fullscreen" hidden>
-              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9V3h6m6 0h6v6m0 6v6h-6m-6 0H3v-6"/></svg>
-            </button>
-          </div>
-          <p id="view-tip" hidden></p>
-        </div>
       </div>
     </main>
+    <div class="tools">
+      <details id="connection" hidden>
+        <summary>Connection details</summary>
+        <dl>
+          <div><dt>Last reply</dt><dd id="age"></dd></div>
+          <div><dt>Round trip</dt><dd id="rtt"></dd></div>
+          <div><dt>Longest gap</dt><dd id="gap"></dd></div>
+          <div><dt>Browser retries</dt><dd id="retries"></dd></div>
+        </dl>
+        <small id="audio-debug" hidden></small>
+      </details>
+      <details id="session-report" hidden>
+        <summary>Session report</summary>
+        <p id="session-totals"></p>
+      </details>
+    </div>
     <footer>
       <span class="host">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>
-        <b id="host"></b>
+        <b id="host"></b> · v<span id="version"></span>
       </span>
-      <span>v<span id="version"></span> · Keep this tab awake for alerts</span>
+      <span id="awake" hidden>Keep this tab visible and your device awake for alerts.</span>
     </footer>
   </div>
 </body>

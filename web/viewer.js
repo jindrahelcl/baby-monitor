@@ -81,18 +81,15 @@ export function videoPanel(state, audio) {
   if (!state || state === "off") {
     if (!panel.hidden) hideVideo();
     el("watch").hidden = !state;
-    el("watch").setAttribute("aria-pressed", "false");
-    text("watch-label", "Watch video");
     el("camera-warning").hidden = !!state || !audio;
     if (!state && audio) text("camera-warning", typeof createImageBitmap === "function" ?
-      "For video, choose Start with video on the monitor." : "Video is unavailable in this browser.");
+      "To watch, choose “Start with video” on the phone." : "Video is unavailable in this browser.");
     return;
   }
   const opening = panel.hidden;
-  el("watch").hidden = panel.hidden = false;
+  panel.hidden = false;
+  el("watch").hidden = true;
   el("scene").hidden = el("camera-warning").hidden = true;
-  el("watch").setAttribute("aria-pressed", "true");
-  text("watch-label", "Stop watching");
   const labels = {
     live: "Live video", starting: "Waiting for video…", error: "Camera unavailable",
     stale: "No fresh video", invalid: "Cannot display video",

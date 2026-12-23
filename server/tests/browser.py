@@ -192,21 +192,21 @@ async def audio_check(page, start, owner, key):
             await phone.send(frame)  # Duplicates must never reach playback.
             await asyncio.sleep(.04)
         if not stopped:
-            await expect(page.locator("#mic")).to_have_text("No fresh audio" if late else "Listening live")
+            await expect(page.locator("#detail" if late else "#title")).to_have_text("Audio stopped arriving" if late else "Listening live")
 
     assert (await read(phone, "joined"))["audio"] == "ima1"
     await reply()
-    await expect(page.locator("#listen")).to_have_text("Listen")
+    await expect(page.locator("#listen")).to_have_attribute("aria-pressed", "false")
     await page.select_option("#delay", "10")
     await page.click("#arm")
-    await expect(page.locator("#alarm-state")).to_have_text("Alarm armed")
+    await expect(page.locator("#alarm-state")).to_have_text("On")
     await phone.send(bytes(348))
     assert await page.evaluate("window.played.length") == 0
     # Hold a standby probe in flight across the click. It cannot grant
     # audio. Answer it, then require a fresh request with listening enabled.
     pending = await read(phone, "probe")
     await page.click("#listen")
-    await expect(page.locator("#listen")).to_have_text("Stop listening")
+    await expect(page.locator("#listen")).to_have_attribute("aria-pressed", "true")
     debug = page.locator("#audio-debug")
     await expect(debug).to_be_hidden()
     await expect(page.locator("#retries")).to_be_hidden()
@@ -231,20 +231,20 @@ async def audio_check(page, start, owner, key):
     await expect(debug).to_be_visible()
     await page.evaluate("location.hash = ''")
     await expect(debug).to_be_hidden()
-    await expect(page.locator("#mic")).to_have_text("No fresh audio", timeout=3500)
+    await expect(page.locator("#detail")).to_have_text("Audio stopped arriving", timeout=3500)
     await expect(page.locator("#title")).to_have_text("Check audio")
     await reply(True, "muted")
-    await expect(page.locator("#mic")).to_contain_text("silenced")
-    await expect(page.locator("#alarm-state")).to_contain_text("Microphone unavailable")
+    await expect(page.locator("#detail")).to_contain_text("silenced")
+    await expect(page.locator("#alarm-hint")).to_contain_text("Microphone unavailable")
     for _ in range(5):
         await reply(True, "muted")
     await expect(page.locator("#silence")).to_be_visible(timeout=3000)
     await expect(page.locator("#status")).to_have_text("Connected")
     await reply(True)
     await expect(page.locator("#silence")).to_be_hidden()
-    await expect(page.locator("#alarm-state")).to_contain_text("Recovered")
+    await expect(page.locator("#alarm-hint")).to_contain_text("Recovered")
     await wait_for_audio(page, "played", 8)
-    await expect(page.locator("#title")).to_have_text("Monitor connected")
+    await expect(page.locator("#title")).to_have_text("Listening live")
     previous = phone
     phone, session = await start("", run, 1, audio=True)
     permit = ""
@@ -256,13 +256,13 @@ async def audio_check(page, start, owner, key):
     # packets from that request must not reach the speaker after the click.
     pending = await read(phone, "probe", timeout=5)
     await page.click("#listen")
-    await expect(page.locator("#listen")).to_have_text("Listen")
+    await expect(page.locator("#listen")).to_have_attribute("aria-pressed", "false")
     await reply(True, pending=pending, stopped=True)
     await reply()
     await previous.close()
     await phone.send(bytes(348))
-    await expect(page.locator("#listen")).to_have_text("Listen")
-    await expect(page.locator("#mic")).to_have_text("Microphone active")
+    await expect(page.locator("#listen")).to_have_attribute("aria-pressed", "false")
+    await expect(page.locator("#title")).to_have_text("Room sound is off")
     assert await page.evaluate("window.played.length") == 12
     await send(phone, "stop", nonce=answered, signature=owner.sign("close", "ended", session, answered))
     await expect(page.locator("#notice")).to_contain_text("Monitor stopped")
@@ -274,6 +274,7 @@ async def track_tones(page):
         window.tones = [];
         const original = OscillatorNode.prototype.start;
         OscillatorNode.prototype.start = function(...args) {
+            window.toneContext = this.context;
             window.tones.push(this.frequency.value);
             return original.apply(this, args);
         };
@@ -343,15 +344,17 @@ async def detection_check(page, start, owner, key):
     await page.click("#tuning summary")
     await exchange("idle,0")
     await page.click("#notify")
+    await expect(page.locator("#notify")).to_have_attribute("aria-pressed", "true")
+    await expect(page.locator("#volume")).to_be_hidden()
     await exchange("notify,0")
     await event("1,1,0,-96")
-    await expect(page.locator("#mic")).to_contain_text("Sound detected")
+    await expect(page.locator("#title")).to_contain_text("Sound detected")
     await event("1,1,0,-96")
     await event("1,0,0,-96")
-    await expect(page.locator("#mic")).to_contain_text("Alerts only")
+    await expect(page.locator("#title")).to_contain_text("Alerts only")
     assert await page.evaluate("window.tones") == [880]
     await event("2,1,0,-96")
-    await expect(page.locator("#mic")).to_contain_text("Alert 2")
+    await expect(page.locator("#mode-note")).to_contain_text("Alerts this session · 2")
     assert await page.evaluate("window.tones") == [880, 880]
     assert await page.evaluate("window.played.length") == 0
     # Change networks with the level meter open. Rejoin with alerts, but
@@ -367,17 +370,20 @@ async def detection_check(page, start, owner, key):
     await exchange("idle,0")
     await exchange("notify,0")
     await event("2,1,0,-96")
-    await expect(page.locator("#mic")).to_contain_text("Alert 2")
+    await expect(page.locator("#mode-note")).to_contain_text("Alerts this session · 2")
     assert await page.evaluate("window.tones") == [880, 880]
     await page.click("#automatic")
+    await expect(page.locator("#automatic")).to_have_attribute("aria-pressed", "true")
+    await expect(page.locator("#notify")).to_have_attribute("aria-pressed", "false")
+    await expect(page.locator("#volume")).to_be_visible()
     await exchange("auto,0")
-    await expect(page.locator("#mic")).to_have_text("Waiting for sound")
+    await expect(page.locator("#title")).to_have_text("Waiting for sound")
     await page.click("#arm")
-    await expect(page.locator("#alarm-state")).to_have_text("Alarm armed")
+    await expect(page.locator("#alarm-state")).to_have_text("On")
     # Keep quiet longer than the 1.5 s playback warning while renewing the lease.
     sender, listen = await exchange("auto,0")
-    await expect(page.locator("#mic")).to_have_text("Waiting for sound")
-    await expect(page.locator("#alarm-state")).to_have_text("Alarm armed")
+    await expect(page.locator("#title")).to_have_text("Waiting for sound")
+    await expect(page.locator("#alarm-state")).to_have_text("On")
     assert await page.evaluate("window.played.length") == 0
     await event("3,1,1,-96")
     peer = serialization.load_der_public_key(decode(listen))
@@ -390,12 +396,12 @@ async def detection_check(page, start, owner, key):
     await phone.send(frame)
     await wait_for_audio(page, "played", 1, timeout=3)
     assert await page.evaluate("window.played.length") == 1
-    await expect(page.locator("#mic")).to_contain_text("Playing event")
+    await expect(page.locator("#title")).to_contain_text("Playing audio")
     await event("3,0,0,-96")
-    await expect(page.locator("#mic")).to_have_text("Waiting for sound")
+    await expect(page.locator("#title")).to_have_text("Waiting for sound")
     await page.click("#automatic")
     await exchange("idle,0")
-    await expect(page.locator("#mic")).to_have_text("Microphone active")
+    await expect(page.locator("#title")).to_have_text("Room sound is off")
     await send(phone, "stop", nonce=last, signature=owner.sign("close", "ended", session, last))
     await expect(page.locator("#notice")).to_contain_text("Monitor stopped")
     await phone.close()
@@ -502,14 +508,20 @@ async def video_check(page, start, open_socket, owner, key):
             await expect(page.locator("#pip")).to_have_attribute("aria-pressed", "true")
 
     await exchange()
-    await expect(page.locator("#monitor-power")).to_have_text("Monitor battery 71% · Plugged in")
+    await expect(page.locator("#monitor-power")).to_have_text("71% · Plugged in")
     await expect(page.locator("#versions")).to_be_hidden()
-    await expect(page.locator(".modes button:first-child")).to_have_text("Listen on sound")
+    await check_layout(page)
+    await expect(page.locator(".modes button")).to_have_text(["Listen live", "Auto listen", "Alert only"])
+    await expect(page.locator("#title")).to_have_text("Room sound is off")
+    await expect(page.locator("#mode-note")).to_contain_text("Last used · Auto listen")
+    await expect(page.locator('.modes [aria-pressed="true"]')).to_have_count(0)
     await expect(page.locator("#automatic")).to_have_attribute("aria-pressed", "false")
     await expect(page.locator("#volume")).to_have_value("38")
-    await expect(page.locator("#alarm-state")).to_have_text("Loss alarm off")
+    await expect(page.locator("#alarm-state")).to_have_text("Off")
     await expect(page.locator("#viewer")).to_be_hidden()
     await page.click("#watch")
+    await expect(page.locator("#watch")).to_be_hidden()
+    await expect(page.locator("#stop-video")).to_be_visible()
     _, video = await exchange("starting")
     await frame(video)
     checking = asyncio.create_task(controls())
@@ -532,7 +544,7 @@ async def video_check(page, start, open_socket, owner, key):
     await frame(video, 2)
     await expect(status).to_have_text("Live video")
     await page.click("#arm")
-    await expect(page.locator("#alarm-state")).to_have_text("Alarm armed")
+    await expect(page.locator("#alarm-state")).to_have_text("On")
     await page.click("#alarm-choices summary")
     await expect(page.locator("#power-alert")).to_be_disabled()
     await page.evaluate("window.played.length = window.tones.length = 0")
@@ -542,7 +554,7 @@ async def video_check(page, start, open_socket, owner, key):
     await frame(video)
     await wait_for_audio(page, "played", 1)
     await expect(status).to_have_text("Live video")
-    await expect(page.locator("#monitor-power")).to_have_text("Monitor battery 69% · Unplugged")
+    await expect(page.locator("#monitor-power")).to_have_text("69% · Unplugged")
     await expect(page.locator("#power-alert")).to_be_visible()
     await page.click("#alarm-choices summary")
     assert await page.evaluate("window.tones") == [740, 988]
@@ -551,10 +563,10 @@ async def video_check(page, start, open_socket, owner, key):
     assert await page.evaluate("window.tones") == [740, 988]
     supply = "20,0"
     assert await red() < 30
-    await expect(page.locator("#alarm-state")).to_contain_text("Alarm armed")
+    await expect(page.locator("#alarm-state")).to_contain_text("On")
     await page.click("#stop-video")
     await exchange(listening=True)
-    await expect(page.locator("#monitor-power")).to_have_text("Monitor battery 20% · Low battery")
+    await expect(page.locator("#monitor-power")).to_have_text("20% · Low battery")
     assert await page.evaluate("window.tones") == [740, 988, 740, 988]
     await expect(page.locator("#viewer")).to_be_hidden()
     await page.click("#watch")
@@ -588,9 +600,23 @@ async def video_check(page, start, open_socket, owner, key):
     assert await red() < 30
     await send(phone, "stop", nonce=last, signature=owner.sign("close", "ended", session, last))
     await expect(page.locator("#notice")).to_contain_text("Monitor stopped")
+    await expect(page.locator("#power")).to_be_hidden()
+    await expect(page.locator("#connection")).to_be_hidden()
     await page.click("#session-report summary")
     await expect(page.locator("#session-totals")).to_contain_text("Charger removals · 1")
     await phone.close()
+
+
+async def check_layout(page):
+    original = page.viewport_size
+    for width, height in [(320, 680), (390, 844), (768, 1024), (1366, 768)]:
+        await page.set_viewport_size({"width": width, "height": height})
+        assert await page.evaluate("document.documentElement.scrollWidth <= innerWidth")
+        await expect(page.locator("#scene")).to_be_in_viewport()
+        if await page.locator("#audio").is_visible():
+            await expect(page.locator("#arm")).to_be_in_viewport(ratio=1)
+            await expect(page.locator("#watch")).to_be_in_viewport(ratio=1)
+    await page.set_viewport_size(original)
 
 
 async def exercise(tmp, browser, restart_relay):
@@ -622,6 +648,7 @@ async def exercise(tmp, browser, restart_relay):
     response = await page.goto(SITE)
     assert response.status == 200 and "frame-ancestors 'none'" in response.headers["content-security-policy"]
     await expect(page.locator("#manual")).to_be_visible()
+    await check_layout(page)
     try:
         await open_socket(origin="https://other.invalid")
         raise AssertionError("Unexpected origin accepted")
@@ -652,6 +679,7 @@ async def exercise(tmp, browser, restart_relay):
     await page.click("#manage summary")
     await page.fill("#monitor-name", "  Bedroom  ")
     await page.click("#save-name")
+    await expect(page.locator("#label")).to_have_text("Bedroom")
     await page.reload()
     await expect(page.locator("#label")).to_have_text("Bedroom")
     await page.click("#connect")
@@ -667,6 +695,9 @@ async def exercise(tmp, browser, restart_relay):
     await send(phone, "reply", nonce=slow, signature=owner.sign("reply", session, slow))
     fresh = await read(phone, "probe")
     await expect(page.locator("#status")).to_have_text("Delayed")
+    await expect(page.locator("#elapsed")).to_be_visible()
+    await expect(page.locator("#alarm-state")).to_have_text("Off")
+    await expect(page.locator("#arm")).to_be_hidden()
     n = fresh["nonce"]
     assert n != slow
     verify(key, fresh["signature"], "probe", session, n)
@@ -678,17 +709,27 @@ async def exercise(tmp, browser, restart_relay):
     await page.click("#connection summary")
     await expect(page.locator("#gap")).to_be_visible()
     await track_tones(page)
-    await expect(page.locator("#alarm-state")).to_have_text("Loss alarm off")
+    await expect(page.locator("#alarm-state")).to_have_text("Off")
     assert await page.locator("#delay").input_value() == "15"
     await page.select_option("#delay", "10")
     await page.click("#arm")
-    await expect(page.locator("#alarm-state")).to_have_text("Alarm armed")
+    await expect(page.locator("#alarm-state")).to_have_text("On")
     assert await page.evaluate("window.tones") == [740, 988]
+    # The alarm can be blocked even while the phone is connected. Restore
+    # its actual output context without losing the armed delay or session.
+    await page.evaluate("window.toneContext.suspend()")
+    await expect(page.locator("#alarm-state")).to_have_text("Blocked")
+    await page.click("#resume-alarm")
+    await expect(page.locator("#alarm-state")).to_have_text("On")
+    await expect(page.locator("#resume-alarm")).to_be_hidden()
+    assert await page.evaluate("window.toneContext.state") == "running"
     # Keep the phone's socket open while one check goes unanswered.
     missed = (await read(phone, "probe"))["nonce"]
     await expect(page.locator("#status")).to_have_text("Delayed", timeout=7000)
     await expect(page.locator("#silence")).to_be_hidden()
     await expect(page.locator("#silence")).to_be_visible(timeout=8000)
+    await expect(page.locator("#alarm-state")).to_have_text("Ringing")
+    await expect(page.locator("#arm")).to_have_text("Turn off alarm")
     await expect(page.locator("#status")).to_have_text("Reconnecting", timeout=10000)
     await read(phone, "left")
     # No click or new invitation. Neither a relay connection nor a late
@@ -698,12 +739,14 @@ async def exercise(tmp, browser, restart_relay):
     await expect(page.locator("#status")).to_have_text("Reconnecting")
     await wait_for_audio(page, "tones", 6)
     await page.click("#silence")
-    await expect(page.locator("#alarm-state")).to_contain_text("Silenced until recovery")
+    await expect(page.locator("#alarm-state")).to_have_text("Silenced")
+    await expect(page.locator("#alarm-hint")).to_contain_text("Silenced until")
+    await expect(page.locator("#arm")).to_be_focused()
     await answer(page, phone, owner, session, key)
     await expect(page.locator("#retries")).to_have_text("1")
-    await expect(page.locator("#alarm-state")).to_contain_text("Recovered")
+    await expect(page.locator("#alarm-hint")).to_contain_text("Recovered")
     await page.click("#arm")
-    await expect(page.locator("#alarm-state")).to_have_text("Loss alarm off")
+    await expect(page.locator("#alarm-state")).to_have_text("Off")
     assert float((await page.locator("#gap").inner_text()).split()[0]) >= 12
     await expect(page.locator("#session-totals")).to_contain_text("Loss alarms attempted · 1")
     await expect(page.locator("#session-totals")).to_contain_text("Overdue without an alarm attempt · 0")
@@ -730,7 +773,7 @@ async def exercise(tmp, browser, restart_relay):
     # Restart the actual relay with the paired browser still connected.
     # Let the browser arrive first, then bring back the same monitor run.
     await page.click("#arm")
-    await expect(page.locator("#alarm-state")).to_have_text("Alarm armed")
+    await expect(page.locator("#alarm-state")).to_have_text("On")
     await restart_relay()
     await expect(page.locator("#status")).to_have_text("Reconnecting")
     retries = await page.locator("#retries").inner_text()
@@ -741,7 +784,7 @@ async def exercise(tmp, browser, restart_relay):
     phone, session = await start("", run, 3)
     assert (await read(phone, "joined", timeout=12))["key"] == key
     await answer(page, phone, owner, session, key)
-    await expect(page.locator("#alarm-state")).to_contain_text("Recovered")
+    await expect(page.locator("#alarm-hint")).to_contain_text("Recovered")
     await page.click("#arm")
 
     # If the monitor starts a new session during an interruption, automatic
@@ -756,12 +799,12 @@ async def exercise(tmp, browser, restart_relay):
     await prove(page, phone, owner, session, key)
     await expect(page.locator("#retries")).to_have_text("0")
     await expect(page.locator("#delay")).to_have_value("10")
-    await expect(page.locator("#alarm-state")).to_have_text("Loss alarm off")
+    await expect(page.locator("#alarm-state")).to_have_text("Off")
     await send(phone, "revoke")
     await read(phone, "revoked")
     await expect(page.locator("#notice")).to_contain_text("revoked")
     await page.reload()
-    await expect(page.locator("#label")).to_have_text("Browser subscriber")
+    await expect(page.locator("#label")).to_have_text("Browser setup")
     await send(phone, "invite")
     ticket = (await read(phone, "invite"))["ticket"]
     await webcam(page, f"BM1|subscriber|127.0.0.1|{ticket}|{owner.key}")
@@ -796,9 +839,9 @@ async def exercise(tmp, browser, restart_relay):
     await page.click("#connect")
     await prove(page, phone, owner, session, key)
     await page.click("#arm")
-    await expect(page.locator("#alarm-state")).to_have_text("Alarm armed")
+    await expect(page.locator("#alarm-state")).to_have_text("On")
     await send(phone, "stop")
-    await expect(page.locator("#alarm-state")).to_contain_text("Monitoring ended unexpectedly")
+    await expect(page.locator("#alarm-hint")).to_contain_text("Monitoring ended unexpectedly")
     await page.click("#cancel")
     await phone.close()
     page.once("dialog", lambda dialog: asyncio.create_task(dialog.accept()))
