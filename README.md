@@ -44,6 +44,14 @@ For just the browser redesign on a working v0.9 installation, run `git pull && s
 - **Diagnostics.** Open **Connection details** for live counters. In the browser, open it while listening live to see playback gaps, packet waits and buffer duration. **Session report** shows totals for this run.
 - **Updates.** A version warning helps identify which component needs updating. After v0.9 is installed, a disconnected paired phone can use **Check for updates** to fetch a [release staged on the Pi](deploy/README.md#stage-an-android-update). Confirm installation in Android.
 
+### Desktop alerts while working
+
+Connect the browser, switch on **Desktop alerts**, allow notifications and check that a test appears on your computer. Choose **Alert only** for a chime without streaming room audio, or **Auto listen** for playback when the phone detects sound. The separate **Connection loss alarm** can also send a notification when it rings. Opening a notification brings you back to the monitor. Dismissing it leaves the alarm alone.
+
+Keep the tab open and the computer awake. Other tabs and programs can cover the monitor. In Chrome, add the site under **Settings → Performance → Always keep these sites active**. The browser keeps this list private. **Got it** dismisses the tip on this browser. The desktop alert preference is remembered, but a new session still starts with sound and the connection alarm off.
+
+Test from another tab with a second person present. The phone should trigger one notification for each new sound event. A frozen tab, sleeping computer or suppressed system notifications can still delay or prevent alerts. These alerts come from the open page without a push service.
+
 ### Try the overnight checks
 
 1. Tap **Start monitor**, connect a receiver and lock the monitor. Check the battery reading on the receiver.
@@ -147,7 +155,7 @@ For a quick check with Node.js 24, run `node server/tests/preferences.mjs`, `nod
 
 Run `node server/tests/video.mjs` for video reassembly, decoder backpressure and expiry, and `node server/tests/playback.mjs` for audio timing.
 
-For the optional browser test on Linux, install nginx and use the Python environment above. The test starts a separate nginx on loopback with a temporary certificate. It drives Chromium through terminal pairing, simulated webcam scanning, stop, rejoin, delayed replies, a relay restart, revocation, alarm acknowledgement, recovery, alert deduplication, sound settings and Web Audio playback of a synthetic signal. It also checks encrypted video, zoom, fullscreen and picture-in-picture where available, a camera failure and two concurrent subscribers. Set `NGINX_BIN` or `BROWSER_BIN` to override the test executables.
+For the optional browser test on Linux, install nginx and use the Python environment above. The test starts a separate nginx on loopback with a temporary certificate. It drives Chromium through terminal pairing, simulated webcam scanning, stop, rejoin, delayed replies, a relay restart, revocation, alarm acknowledgement, recovery, alert deduplication, sound settings and Web Audio playback of a synthetic signal. It simulates a hidden tab with the repeating page timer stopped and checks calls to the desktop notification API. Real desktop delivery needs a separate manual check. It also checks encrypted video, zoom, fullscreen and picture-in-picture where available, a camera failure and two concurrent subscribers. Set `NGINX_BIN` or `BROWSER_BIN` to override the test executables.
 
 ```sh
 .venv/bin/python -m pip install playwright

@@ -236,7 +236,7 @@ export class Listener {
       } else if (this.last) {
         label = "Listening live";
         if (Date.now() - this.last < 300) level = this.level;
-      } else label = "Waiting for audio…";
+      } else label = "Starting audio…";
     }
     return { enabled, warning, label, level };
   }

@@ -1,4 +1,5 @@
 import { controls, invitation, Link, preferences, release, warningMs } from "./standby.js";
+import { DesktopAlerts } from "./desktop.js";
 import { scan } from "./scanner.js";
 import { hideVideo, showFrame, videoPanel } from "./viewer.js";
 
@@ -13,6 +14,57 @@ function remember(change) {
   prefs = controls({ ...prefs, ...change });
   if (saved) return storage.remember(prefs).catch(() => notice("Couldn’t save preferences on this browser."));
 }
+
+const desktopButton = el("desktop-alerts");
+const desktop = new DesktopAlerts(() => {
+  setDesktop(false);
+  desktopHelp("Desktop alerts couldn’t be shown. Check notification permissions for this site and your computer.");
+});
+
+function desktopHelp(message, chromeTip = false) {
+  setText("desktop-note", message);
+  el("chrome-tip").hidden = !chromeTip;
+  el("desktop-help").hidden = false;
+  if (!document.hidden) el("desktop-help").scrollIntoView({ block: "nearest" });
+}
+
+function setDesktop(enabled) {
+  desktop.enabled = enabled;
+  desktopButton.setAttribute("aria-checked", String(enabled));
+  if (!enabled) desktop.clear();
+  if (prefs.desktop !== enabled) remember({ desktop: enabled });
+}
+
+desktopButton.onclick = async () => {
+  el("desktop-help").hidden = true;
+  if (desktop.enabled) return setDesktop(false);
+  const current = link;
+  desktopButton.disabled = true;
+  try {
+    const result = desktop.allowed ? "granted" : await Notification.requestPermission();
+    if (!current || current !== link) return;
+    if (result !== "granted") {
+      desktopHelp(result === "denied" ?
+        "Desktop alerts are blocked. Allow notifications in this site’s browser settings, then try again." :
+        "Desktop alerts are off. Allow notifications when you’re ready.");
+      return;
+    }
+    setDesktop(true);
+    const chrome = /Chrome\//.test(navigator.userAgent) && !/Edg\/|OPR\//.test(navigator.userAgent);
+    desktopHelp("Check for a test notification. Use Alert only or Auto listen for room sounds. Turn on the connection alarm separately.",
+      chrome && !prefs.dismissedTip);
+    desktop.show("test", false);
+  } catch {
+    if (current === link) desktopHelp("Desktop alerts are unavailable in this browser.");
+  } finally { desktopButton.disabled = false; }
+};
+el("active-site").textContent = location.hostname;
+el("dismiss-help").onclick = () => {
+  if (!el("chrome-tip").hidden) remember({ dismissedTip: true });
+  el("desktop-help").hidden = true;
+  desktop.close("test");
+  desktopButton.focus({ preventScroll: true });
+};
 
 function nameLabel() {
   setText("label", prefs.name || (saved ? "Monitor phone" : "Browser setup"));
@@ -59,7 +111,14 @@ function notice(message = "") {
 }
 
 function view(panel, status, title, detail, cancel = "") {
-  if (panel !== "metrics") hideVideo();
+  if (panel !== "metrics") {
+    hideVideo();
+    desktop.reset();
+    desktopButton.hidden = el("desktop-help").hidden = true;
+  } else {
+    desktopButton.hidden = !desktop.supported;
+    setDesktop(prefs.desktop && desktop.allowed);
+  }
   for (const section of document.querySelectorAll("section")) section.hidden = section.id !== panel;
   document.body.dataset.panel = panel;
   document.body.classList.remove("sound-warning");
@@ -118,6 +177,7 @@ const failures = {
 };
 
 function alarmPanel(value) {
+  desktop.alarm(value);
   const { reason, blocked, ringing, silenced, recovered } = value || {};
   const unavailable = !value && document.body.dataset.panel !== "metrics";
   const state = !value ? "Off" : silenced ? "Silenced" : blocked ? "Blocked" : ringing ? "Ringing" : "On";
@@ -128,7 +188,7 @@ function alarmPanel(value) {
     "Silenced until the problem clears. The alarm stays on for future interruptions.";
   else if (reason) hint = reason + (ringing ? ". Check the phone now." : ". Waiting for recovery.");
   else if (recovered) hint = "Recovered. The alarm is still on for this connection.";
-  else if (value) hint = "Check that you heard both test tones. The alarm is on for this connection.";
+  else if (value) hint = "Check that you heard both test tones.";
   if (blocked) hint = "Alarm audio blocked. Check this tab’s sound settings." + (reason ? " " + hint : "");
 
   setText("alarm-state", state);
@@ -266,7 +326,8 @@ function connect(device, ticket = "") {
       const debug = link.listener.diagnostics(el("connection").open && value.sound.mode === "live");
       el("audio-debug").hidden = !debug;
       setText("audio-debug", debug);
-      soundPanel(value.sound);
+      desktop.sound(sound);
+      soundPanel(sound);
       el("level").hidden = !value.sound.expecting || warning;
       el("level").value = Math.max(0, 60 + 20 * Math.log10(Math.max(.001, level)));
     } else if (state === "retrying") {
@@ -387,6 +448,7 @@ function soundPanel(sound) {
   if (sound.mode === "live") note = "Tap Listen live again to stop.";
   if (sound.mode === "auto") note = "Includes up to 5 seconds before the noise. Tap again to stop.";
   if (sound.mode === "notify") note = "Alerts this session · " + sound.alerts + ". Tap Alert only again to stop.";
+  if (desktop.enabled && sound.enabled && sound.mode === "idle") note = "Choose Alert only or Auto listen to get desktop alerts for sound.";
   setText("mode-note", note);
   if (!sound.enabled) return;
   const [threshold, duration, quiet] = sound.options;
@@ -458,6 +520,14 @@ const canWatch = () => !document.hidden || document.pictureInPictureElement === 
 el("floating-view").addEventListener("leavepictureinpicture", () => {
   if (document.hidden) link?.stopWatching();
 });
+window.addEventListener("focus", () => {
+  if (document.hidden) return;
+  desktop.clear();
+  if (desktop.enabled && !desktop.allowed) {
+    setDesktop(false);
+    desktopHelp("Desktop alerts are off because notification permission changed.");
+  }
+});
 document.addEventListener("visibilitychange", () => {
   if (!canWatch()) link?.stopWatching();
   if (document.hidden) el("tuning").open = false;
@@ -466,6 +536,7 @@ document.addEventListener("visibilitychange", () => {
 });
 window.addEventListener("pagehide", () => {
   generation++;
+  desktop.reset();
   hideVideo();
   stopCamera?.();
   link?.close();

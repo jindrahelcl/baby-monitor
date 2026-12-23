@@ -2,13 +2,13 @@ import assert from "node:assert/strict";
 import { controls, release, versionNotice } from "../../web/standby.js";
 import { Listener } from "../../web/audio.js";
 
-const defaults = { volume: 100, delay: 15, power: true, recovery: false, mode: null, name: "" };
+const defaults = { volume: 100, delay: 15, power: true, recovery: false, desktop: false, dismissedTip: false, mode: null, name: "" };
 assert.deepEqual(controls(), defaults);
 assert.deepEqual(controls({ armed: true, watching: true, volume: -1, delay: 0, power: 0,
   recovery: "yes", mode: "unknown", name: {} }), defaults);
 assert.deepEqual(controls({ name: "  Bed\u0000room  ", delay: 60, mode: "notify",
-  volume: 37, power: false, recovery: true, session: "discard" }),
-  { name: "Bedroom", delay: 60, mode: "notify", volume: 37, power: false, recovery: true });
+  volume: 37, power: false, recovery: true, desktop: true, dismissedTip: true, session: "discard" }),
+  { name: "Bedroom", delay: 60, mode: "notify", volume: 37, power: false, recovery: true, desktop: true, dismissedTip: true });
 assert.equal(controls({ name: "a".repeat(90) }).name.length, 32);
 assert.equal(versionNotice(release, release), "");
 assert.match(versionNotice(release, undefined), /Monitor/);

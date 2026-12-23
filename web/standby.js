@@ -21,6 +21,8 @@ export function controls(value) {
     delay: [10, 15, 30, 60].includes(value?.delay) ? value.delay : 15,
     power: value?.power !== false,
     recovery: value?.recovery === true,
+    desktop: value?.desktop === true,
+    dismissedTip: value?.dismissedTip === true,
     mode: ["live", "auto", "notify"].includes(value?.mode) ? value.mode : null,
     name: typeof value?.name === "string" ? value.name.replace(/[\p{Cc}\p{Cf}]/gu, "").trim().slice(0, 32) : "",
   };
@@ -71,6 +73,7 @@ export function preferences() {
 }
 
 export const warningMs = 5000;
+const probeMs = 2000;
 
 // A single tap on Start can span several authenticated connections. Trust
 // continuity only when the pinned phone attests to the new channel itself.
@@ -116,6 +119,10 @@ export class Link {
         if (this.lastReply) this.update("age", this.attempt.proof - this.lastReply);
         this.lastReply = this.attempt.proof;
         this.backoff = 1000;
+        // A quiet, hidden tab can have its repeating UI timer throttled for
+        // a minute. Schedule the next check directly from the verified reply.
+        // Attempt.tick still enforces the deadline and one outstanding probe.
+        this.checkAt(this.attempt.sent + probeMs);
       }
       this.update(state, value);
       if (state === "connected") {
@@ -126,7 +133,13 @@ export class Link {
     }, reason => this.finish(reason));
   }
 
+  checkAt(due) {
+    clearTimeout(this.checkTimer);
+    this.checkTimer = setTimeout(() => this.tick(), Math.max(0, due - Date.now()) + 1);
+  }
+
   finish(reason) {
+    clearTimeout(this.checkTimer);
     const confirmed = this.attempt?.confirmed;
     this.attempt = null;
     this.sound.meter = false;
@@ -134,6 +147,7 @@ export class Link {
     this.viewer.clear();
     if (this.session && ["timeout", "lost", "away"].includes(reason)) {
       this.retryAt = Date.now() + this.backoff;
+      this.checkAt(this.retryAt);
       this.backoff = Math.min(this.backoff * 2, 15000);
       this.update("retrying", this.retries);
       return;
@@ -152,6 +166,7 @@ export class Link {
     this.alarm.stop();
     this.listener.stop();
     clearInterval(this.timer);
+    clearTimeout(this.alarmTimer);
     this.update(reason);
   }
 
@@ -164,6 +179,7 @@ export class Link {
   async toggleAlarm(seconds, options) {
     if (this.alarm.armed) {
       this.alarm.stop();
+      this.scheduleAlarm(null);
       if (this.terminal) return this.close();
       this.report.observe(Date.now(), this.attempt?.proof, this.alarm);
       this.update("alarm", null);
@@ -179,11 +195,27 @@ export class Link {
     }
   }
 
+  // Check the actual state at the alarm deadline even if the UI timer
+  // hasn't run. A timer alone is never evidence that the phone was lost.
+  scheduleAlarm(due) {
+    if (due === this.alarmDue) return;
+    clearTimeout(this.alarmTimer);
+    this.alarmDue = due;
+    if (due != null) {
+      this.alarmTimer = setTimeout(() => {
+        this.alarmDue = null;
+        this.tick();
+      }, Math.max(0, due - Date.now()));
+    }
+  }
+
   observeAlarm(now) {
     const proof = this.attempt?.proof;
     if (this.alarm.armed) {
       this.update("alarm", this.alarm.observe(now, proof, this.attempt?.mic,
         this.sound.expecting, this.listener.last, this.terminal));
+      const baseline = this.alarm.since ?? this.alarm.lastReply;
+      this.scheduleAlarm(this.alarm.ringing || this.alarm.acknowledged ? null : baseline + this.alarm.delay);
     }
     this.report.observe(now, proof, this.alarm);
     if (this.report.checks && (!this.nextReport || now >= this.nextReport)) {
@@ -472,6 +504,6 @@ class Attempt {
     }
     // A background tab may wake after a long gap with no pending probe.
     if (now < this.sent || now >= this.deadline) return this.close("timeout");
-    if (!this.pending && now - this.sent >= 2000) this.probe().catch(() => this.close("lost"));
+    if (!this.pending && now - this.sent >= probeMs) this.probe().catch(() => this.close("lost"));
   }
 }

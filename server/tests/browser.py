@@ -281,9 +281,66 @@ async def track_tones(page):
     }""")
 
 
+async def simulate_desktop(page):
+    # Headless Chromium has no desktop notification service. Capture requests
+    # at the platform boundary and suspend the repeating timer while hidden.
+    await page.evaluate("""() => {
+        window.messages = [];
+        window.Notification = class {
+            static permission = 'default';
+            static async requestPermission() {
+                this.permission = window.permissionChoice;
+                return this.permission;
+            }
+            constructor(title, options) {
+                this.tag = options.tag;
+                this.closed = false;
+                window.messages.push(this);
+            }
+            close() { this.closed = true; }
+        };
+        window.hiddenTest = hidden => {
+            Object.defineProperty(document, 'hidden', { configurable: true, value: hidden });
+            document.dispatchEvent(new Event('visibilitychange'));
+            if (!hidden) window.dispatchEvent(new Event('focus'));
+        };
+        const interval = window.setInterval;
+        window.setInterval = (callback, ms, ...args) =>
+            interval(() => { if (!document.hidden) callback(...args); }, ms);
+    }""")
+
+
+async def enable_desktop(page):
+    switch = page.locator("#desktop-alerts")
+    await expect(switch).to_have_attribute("aria-checked", "false")
+    await page.evaluate("window.permissionChoice = 'denied'")
+    await switch.click()
+    await expect(page.locator("#desktop-note")).to_contain_text("blocked")
+    await expect(switch).to_have_attribute("aria-checked", "false")
+    await page.evaluate("window.permissionChoice = 'granted'")
+    await switch.click()
+    await expect(switch).to_have_attribute("aria-checked", "true")
+    await expect(page.locator("#chrome-tip")).to_be_visible()
+    await page.click("#dismiss-help")
+    await switch.click()
+    await switch.click()
+    await expect(page.locator("#chrome-tip")).to_be_hidden()
+    await page.click("#dismiss-help")
+    assert await page.evaluate("messages.every(item => item.closed && item.tag === 'monitor-test') && messages.length === 2")
+    await page.evaluate("messages.length = 0")
+
+
+async def mode_layout(page):
+    return await page.evaluate("""() => ['main', '.picture', '.modes', '#loss'].map(selector => {
+        const {x, y, width, height} = document.querySelector(selector).getBoundingClientRect();
+        return [x + scrollX, y + scrollY, width, height];
+    })""")
+
+
 async def detection_check(page, start, owner, key):
     """Drive the subscriber with a synthetic monitor and real protocol messages."""
     await track_tones(page)
+    await simulate_desktop(page)
     await page.evaluate("window.played = []")
     run = nonce()
     phone, session = await start("", run, audio=True, sound=True)
@@ -327,6 +384,7 @@ async def detection_check(page, start, owner, key):
 
     await exchange("idle,0")
     await expect(page.locator("#automatic")).to_be_visible()
+    await enable_desktop(page)
     await page.click("#tuning summary")
     await exchange("idle,1")
     await expect(page.locator("#room-peak")).to_contain_text("-44 dBFS")
@@ -343,9 +401,16 @@ async def detection_check(page, start, owner, key):
     await expect(page.locator("#applied")).to_contain_text("-42 dBFS · 0.8 s · 5 s")
     await page.click("#tuning summary")
     await exchange("idle,0")
+    idle_layout = await mode_layout(page)
     await page.click("#notify")
     await expect(page.locator("#notify")).to_have_attribute("aria-pressed", "true")
     await expect(page.locator("#volume")).to_be_hidden()
+    await exchange("notify,0")
+    assert await mode_layout(page) == idle_layout
+    await page.evaluate("hiddenTest(true)")
+    # Two full renewals without the repeating page timer. The phone must
+    # still be detecting sound, without sending any room audio.
+    await exchange("notify,0")
     await exchange("notify,0")
     await event("1,1,0,-96")
     await expect(page.locator("#title")).to_contain_text("Sound detected")
@@ -353,10 +418,14 @@ async def detection_check(page, start, owner, key):
     await event("1,0,0,-96")
     await expect(page.locator("#title")).to_contain_text("Alerts only")
     assert await page.evaluate("window.tones") == [880]
+    assert await page.evaluate("messages.map(item => item.tag)") == ["monitor-sound"]
     await event("2,1,0,-96")
     await expect(page.locator("#mode-note")).to_contain_text("Alerts this session · 2")
     assert await page.evaluate("window.tones") == [880, 880]
     assert await page.evaluate("window.played.length") == 0
+    assert await page.evaluate("messages.map(item => item.tag)") == ["monitor-sound"] * 2
+    await page.evaluate("hiddenTest(false)")
+    assert await page.evaluate("messages.every(item => item.closed)")
     # Change networks with the level meter open. Rejoin with alerts, but
     # drop the meter subscription and do not replay the same event.
     await page.click("#tuning summary")
@@ -369,15 +438,19 @@ async def detection_check(page, start, owner, key):
     permit = ""
     await exchange("idle,0")
     await exchange("notify,0")
+    await page.evaluate("hiddenTest(true)")
     await event("2,1,0,-96")
     await expect(page.locator("#mode-note")).to_contain_text("Alerts this session · 2")
     assert await page.evaluate("window.tones") == [880, 880]
+    assert await page.evaluate("messages.length") == 2
+    await page.evaluate("hiddenTest(false)")
     await page.click("#automatic")
     await expect(page.locator("#automatic")).to_have_attribute("aria-pressed", "true")
     await expect(page.locator("#notify")).to_have_attribute("aria-pressed", "false")
     await expect(page.locator("#volume")).to_be_visible()
     await exchange("auto,0")
     await expect(page.locator("#title")).to_have_text("Waiting for sound")
+    assert await mode_layout(page) == idle_layout
     await page.click("#arm")
     await expect(page.locator("#alarm-state")).to_have_text("On")
     # Keep quiet longer than the 1.5 s playback warning while renewing the lease.
@@ -385,6 +458,7 @@ async def detection_check(page, start, owner, key):
     await expect(page.locator("#title")).to_have_text("Waiting for sound")
     await expect(page.locator("#alarm-state")).to_have_text("On")
     assert await page.evaluate("window.played.length") == 0
+    await page.evaluate("hiddenTest(true)")
     await event("3,1,1,-96")
     peer = serialization.load_der_public_key(decode(listen))
     secret = sender.private.exchange(ec.ECDH(), peer)
@@ -396,6 +470,8 @@ async def detection_check(page, start, owner, key):
     await phone.send(frame)
     await wait_for_audio(page, "played", 1, timeout=3)
     assert await page.evaluate("window.played.length") == 1
+    assert await page.evaluate("messages.map(item => item.tag)") == ["monitor-sound"] * 3
+    await page.evaluate("hiddenTest(false)")
     await expect(page.locator("#title")).to_contain_text("Playing audio")
     await event("3,0,0,-96")
     await expect(page.locator("#title")).to_have_text("Waiting for sound")
@@ -513,6 +589,8 @@ async def video_check(page, start, open_socket, owner, key):
     await check_layout(page)
     await expect(page.locator(".modes button")).to_have_text(["Listen live", "Auto listen", "Alert only"])
     await expect(page.locator("#title")).to_have_text("Room sound is off")
+    await expect(page.locator("#desktop-alerts")).to_have_attribute("aria-checked", "true")
+    await page.click("#desktop-alerts")
     await expect(page.locator("#mode-note")).to_contain_text("Last used · Auto listen")
     await expect(page.locator('.modes [aria-pressed="true"]')).to_have_count(0)
     await expect(page.locator("#automatic")).to_have_attribute("aria-pressed", "false")
@@ -840,8 +918,14 @@ async def exercise(tmp, browser, restart_relay):
     await prove(page, phone, owner, session, key)
     await page.click("#arm")
     await expect(page.locator("#alarm-state")).to_have_text("On")
+    await page.click("#desktop-alerts")
+    await page.click("#dismiss-help")
+    await page.evaluate("hiddenTest(true)")
     await send(phone, "stop")
     await expect(page.locator("#alarm-hint")).to_contain_text("Monitoring ended unexpectedly")
+    await expect(page.locator("#alarm-state")).to_have_text("Ringing", timeout=14000)
+    assert await page.evaluate("messages.filter(item => item.tag === 'monitor-alarm').length") == 1
+    await page.evaluate("hiddenTest(false)")
     await page.click("#cancel")
     await phone.close()
     page.once("dialog", lambda dialog: asyncio.create_task(dialog.accept()))

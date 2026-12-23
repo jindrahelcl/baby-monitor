@@ -24,7 +24,7 @@ export class Sound {
     this.mode = "idle";
     this.enabled = this.meter = this.playing = this.active = false;
     this.options = [-35, 400, 10];
-    this.alerts = this.lastAlert = 0;
+    this.alerts = this.lastAlert = this.event = 0;
     this.level = -96;
   }
 
@@ -84,6 +84,7 @@ export class Sound {
     if (this.pending?.join(",") === report.options.join(",")) this.pending = null;
     this.level = this.meter ? report.level : -96;
     if (this.mode !== request.split(",")[0]) return;
+    this.event = report.event;
     this.active = report.active;
     if (this.mode === "notify" && report.active && this.lastAlert < report.event) {
       this.lastAlert = report.event;

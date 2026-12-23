@@ -129,14 +129,16 @@
                 Alert only
               </button>
             </div>
-            <p id="mode-note"></p>
-            <div class="volume" id="volume-row" hidden>
-              <label for="volume">
-                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-5v16l-5-5H3zm13 0q3 3 0 6m3-9q6 6 0 12"/></svg>
-                <span class="visually-hidden">Listening volume</span>
-              </label>
-              <input id="volume" type="range" min="1" max="100" value="100">
-              <output id="volume-value" for="volume">100%</output>
+            <div class="playback">
+              <p id="mode-note"></p>
+              <div class="volume" id="volume-row" hidden>
+                <label for="volume">
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 9h4l5-5v16l-5-5H3zm13 0q3 3 0 6m3-9q6 6 0 12"/></svg>
+                  <span class="visually-hidden">Listening volume</span>
+                </label>
+                <input id="volume" type="range" min="1" max="100" value="100">
+                <output id="volume-value" for="volume">100%</output>
+              </div>
             </div>
             <details id="tuning" hidden>
               <summary>
@@ -204,6 +206,11 @@
       </div>
     </main>
     <div class="tools">
+      <button id="desktop-alerts" role="switch" aria-checked="false" aria-describedby="desktop-note" hidden>
+        <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="3"/><path d="M12 17v4m-5 0h10m-9-11 3 3 5-6"/></svg>
+        Desktop alerts
+        <span class="switch" aria-hidden="true"></span>
+      </button>
       <details id="connection" hidden>
         <summary>Connection details</summary>
         <dl>
@@ -219,12 +226,19 @@
         <p id="session-totals"></p>
       </details>
     </div>
+    <aside id="desktop-help" hidden>
+      <div>
+        <p id="desktop-note" role="status"></p>
+        <p id="chrome-tip" hidden>In Chrome, open <code>chrome://settings/performance</code> and add <b id="active-site"></b> under <b>Always keep these sites active</b>.</p>
+      </div>
+      <button id="dismiss-help">Got it</button>
+    </aside>
     <footer>
       <span class="host">
         <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/></svg>
         <b id="host"></b> · v<span id="version"></span>
       </span>
-      <span id="awake" hidden>Keep this tab visible and your device awake for alerts.</span>
+      <span id="awake" hidden>Keep this tab open and your device awake. A paused tab can miss alerts.</span>
     </footer>
   </div>
 </body>

@@ -217,15 +217,19 @@ code { user-select: all; font-size: .86rem }
   font-size: .9rem;
   line-height: 1.45;
 }
-#mode-note { margin: 12px 0 4px; text-wrap: pretty }
-.volume { font-size: .91rem; min-height: 44px; color: var(--teal) }
+/* The hint and volume share a stable area across modes. Allow extra
+   height for large text, warnings and expanded settings. */
+.playback { min-height: calc(2.61rem + 42px); display: flex; flex-direction: column; justify-content: center; padding-top: 6px }
+#mode-note { text-wrap: pretty }
+#volume { height: 36px }
+.volume { font-size: .91rem; min-height: 36px; color: var(--teal) }
 .volume label { display: flex }
 .volume output { min-width: 4ch; text-align: right; font-variant-numeric: tabular-nums }
 input[type=range] { height: 38px; width: 100%; padding: 0; flex: 1 }
 meter { width: 100%; height: 16px; border: 0; background: none }
 meter::-webkit-meter-bar { background: var(--line); border: 0 }
 meter::-webkit-meter-optimum-value { background: #3c9b78 }
-#level { flex: 0 1 74px; min-width: 32px }
+#level { flex: 0 1 74px; min-width: 0; max-width: 16% }
 #tuning { margin-top: 3px }
 .tuning-body { padding-block: 4px 14px }
 .tuning-body label { color: var(--ink); font-weight: 600; display: block; margin-top: 16px }
@@ -357,13 +361,13 @@ footer { justify-content: space-between; flex-wrap: wrap; font-size: .81rem; col
   h1 { font-size: 2.16rem }
   #detail { font-size: .95rem; margin-top: 12px }
   #metrics { margin-top: 15px }
-  #mode-note, #alarm-hint { font-size: .86rem; margin-top: 9px }
+  #mode-note, #alarm-hint { font-size: .86rem }
   .modes { gap: 7px }
   .modes button { min-height: 78px; font-size: .86rem; gap: 7px; padding: 12px 2px; border-radius: 12px }
   .modes svg { height: 25px; width: 25px }
   .modes button[aria-pressed=true]::after { top: 6px; right: 9px }
   #loss { margin-top: 6px; padding-top: 16px }
-  #alarm-hint { margin-bottom: 12px }
+  #alarm-hint { margin: 9px 0 12px }
   #alarm-choices { margin-top: 3px }
   .tools { gap: 4px }
   .tools summary { font-size: .8rem; gap: 6px }
@@ -400,4 +404,37 @@ footer { justify-content: space-between; flex-wrap: wrap; font-size: .81rem; col
   footer { margin-top: 4px }
   .tools details { margin-top: 4px }
   .content:has(> #metrics:not([hidden])) { padding-block: 23px 14px }
+}
+
+/* Background notifications */
+#desktop-alerts {
+  background: transparent;
+  color: var(--paper);
+  min-height: 44px;
+  padding: 4px 0;
+  gap: 8px;
+  font-size: .89rem;
+  font-weight: 550;
+  justify-self: start;
+}
+.switch { width: 34px; height: 20px; border: 1px solid currentColor; padding: 3px; border-radius: 20px; color: var(--subtle) }
+.switch::before { content: ""; display: block; width: 12px; height: 12px; border-radius: 50%; background: currentColor }
+[aria-checked=true] .switch { background: var(--mint); border-color: var(--mint); color: var(--night) }
+[aria-checked=true] .switch::before { margin-left: auto }
+.tools:has(#desktop-alerts:not([hidden])) { grid-template-columns: auto repeat(2, minmax(0, 1fr)); align-items: start; gap: 24px }
+#desktop-alerts:not([hidden]) { margin-top: 8px }
+#desktop-alerts:not([hidden]) + #connection { justify-self: end }
+#desktop-alerts:not([hidden]) + #connection[open] { justify-self: stretch }
+#desktop-help { background: #e4f2e9; margin-top: 8px; border-radius: 14px; display: flex; align-items: center; gap: 16px; padding: 15px 20px; font-size: .9rem; overflow-wrap: anywhere }
+#desktop-help button { flex-shrink: 0; margin-left: auto; min-height: 42px }
+#chrome-tip { margin-top: 6px }
+@media (max-width: 760px) {
+  #desktop-help { display: block }
+  #desktop-help button { margin-top: 10px }
+  .tools:has(#desktop-alerts:not([hidden])) { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0 }
+  #desktop-alerts:not([hidden]) { grid-column: 1/-1; margin-top: 4px }
+  #desktop-alerts:not([hidden]) + #connection { justify-self: start }
+}
+@media (min-width: 761px) and (max-height: 790px) {
+  #desktop-alerts:not([hidden]) { margin-top: 4px }
 }
