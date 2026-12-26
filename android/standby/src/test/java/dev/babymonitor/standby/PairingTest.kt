@@ -219,9 +219,19 @@ class PairingTest {
         until { local.connected && local.routeLabel == "Direct Wi-Fi" }
         assertTrue(local.watch.armed)
         assertTrue(owner.subscribers.all { it.connected })
+
+        // Model the monitor still seeing an open Wi-Fi socket when the
+        // same listener reconnects through mobile data.
+        room.offered = false
+        val replacement = Link(stores[0].read()!!, "", listeners[0], stores[0], {}, {}, relay)
+        replacement.start()
+        until { replacement.connected && !owner.hasDirect }
+        local.stop()
+        assertTrue(remote.connected)
+        assertTrue(replacement.armAlarm())
         owner.stop()
-        until { !local.connected && !remote.connected }
-        assertFalse(local.watch.armed)
+        until { !replacement.connected && !remote.connected }
+        assertFalse(replacement.watch.armed)
     }
 
     @Test fun pendingOfflineRevocationClearsOnlyTheOriginalSubscriberOnThePi() = withServer { relay, ticket ->

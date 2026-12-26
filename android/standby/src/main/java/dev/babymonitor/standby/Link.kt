@@ -570,15 +570,10 @@ internal class Link(
             }
             "joined", "probe", "left", "revoked", "congested" -> {
                 val p = peers[slot(msg)]
-                if (p.direct != null && type != "revoked") {
-                    // Ignore late events from a displaced relay socket. Let a
-                    // fresh, authenticated relay join replace a stalled path.
-                    if (type != "joined") return
-                    if (msg.getString("key") != p.key || SystemClock.elapsedRealtime() - p.proofAt < LEASE_MS) {
-                        send("kick", *route(p.slot))
-                        return
-                    }
-                }
+                // Wi-Fi can disappear without a TCP close. A newly authenticated
+                // relay join for that exact approved key may arrive before the
+                // old socket times out. Old relay traffic cannot renew a grant.
+                if (p.direct != null && type != "revoked" && type != "joined") return
                 when (type) {
                     "joined" -> {
                         val key = msg.getString("key")
@@ -589,6 +584,7 @@ internal class Link(
                         }
                         if (candidate == key) clearInvite()
                         p.reset()
+                        pump?.sync()
                         p.key = key
                         p.joined = true
                         p.release = release(msg, "peerRelease")
