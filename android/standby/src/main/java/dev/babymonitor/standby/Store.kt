@@ -54,6 +54,21 @@ internal class Store(context: Context, name: String = "trusted") {
         if (slot == 0) trusted = key else prefs.edit().putString("subscriber2", key).apply()
     }
 
+    // Revoke on the monitor immediately, including when the Pi is offline.
+    // Retry only for the exact identity that occupied this slot.
+    fun revoke(slot: Int, key: String) {
+        require(slot in 0..1)
+        prefs.edit().remove("name$slot").remove(if (slot == 0) "subscriber" else "subscriber2")
+            .putString("revoking$slot", key).apply()
+    }
+
+    fun pendingRevocation(slot: Int, key: String): Boolean {
+        val old = prefs.getString("revoking$slot", null) ?: return false
+        if (key.isNotEmpty() && key == old) return true
+        prefs.edit().remove("revoking$slot").apply()
+        return false
+    }
+
     // Local labels never substitute for keys during pairing or revocation.
     fun name(slot: Int, key: String): String =
         if (key.isNotEmpty() && pinned(slot) == key) prefs.getString("name$slot", "").orEmpty() else ""
@@ -101,4 +116,21 @@ internal class Store(context: Context, name: String = "trusted") {
         }
 
     fun forget() = prefs.edit().clear().apply()
+}
+
+// Conscrypt may require raw ECDSA for TLS. Keep that capability separate
+// from the QR identity, whose signing permissions must never be broadened.
+internal fun wifiServer(id: Identity): DirectTls.Server {
+    val alias = "standby-tls-v1"
+    val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    if (!keys.containsAlias(alias)) {
+        val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+            .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+            .setDigests(KeyProperties.DIGEST_NONE, KeyProperties.DIGEST_SHA256).build()
+        KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore").apply {
+            initialize(spec)
+            generateKeyPair()
+        }
+    }
+    return DirectTls.server(id, keys, alias)
 }

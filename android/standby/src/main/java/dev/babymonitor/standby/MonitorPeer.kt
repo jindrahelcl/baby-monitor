@@ -10,6 +10,8 @@ internal data class SubscriberInfo(
 
 /** Each slot has a distinct approved identity, replay window and media grants. */
 internal class MonitorPeer(val slot: Int, val audio: LiveAudio) {
+    var direct: DirectChannel? = null
+    var localSession = ""
     var key = ""
     var release = ""
     var joined = false
@@ -22,6 +24,9 @@ internal class MonitorPeer(val slot: Int, val audio: LiveAudio) {
     var proofAt = 0L
 
     fun reset() {
+        direct?.close()
+        direct = null
+        localSession = ""
         release = ""
         joined = false
         proofAt = 0

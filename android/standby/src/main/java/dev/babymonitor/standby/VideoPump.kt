@@ -8,9 +8,10 @@ import android.os.SystemClock
 internal class VideoPump(
     private val camera: VideoInput,
     private val senders: List<VideoSender>,
-    private val queued: () -> Long,
+    private val queued: (Int) -> Long,
     private val transmit: (Int, ByteArray) -> Boolean,
-    private val change: () -> Unit
+    private val change: () -> Unit,
+    private val separateQueues: () -> Boolean = { false }
 ) {
     private val main = Handler(Looper.getMainLooper())
     private var running = false
@@ -130,14 +131,16 @@ internal class VideoPump(
                 if (sender.active) congested(slot)
                 continue
             }
-            if (queued() == 0L) {
+            if (queued(slot) == 0L) {
                 // Only a successful write consumes a turn. A socket busy
                 // every other tick must not starve one subscriber.
                 if (!transmit(slot, part.pop())) return
                 cursor = (slot + 1) % senders.size
                 if (part.done) sender.pending = null
-            } else if (now - part.at > 100) congested(slot)
-            break
+                break
+            }
+            if (now - part.at > 100) congested(slot)
+            if (!separateQueues()) break
         }
         if (senders.any { it.pending != null }) {
             draining = true

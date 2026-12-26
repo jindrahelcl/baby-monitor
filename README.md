@@ -2,7 +2,7 @@
 
 A personal Android baby monitor with a browser subscriber and self-hosted Raspberry Pi backend. See the [development plan](docs/development-plan.md) for milestones and privacy requirements.
 
-## Everyday controls · v0.9
+## Everyday controls · v0.9.1
 
 The Pi registers one Android phone as the monitor. Start it on that phone. Up to two approved devices can connect at once. Each can listen, watch, receive alerts or stay in standby. Detector settings are shared. Each receiver controls its own connection loss alarm.
 
@@ -23,6 +23,16 @@ Choose an audio mode on each receiver. **Watch** on Android and **Watch video** 
 
 Any sustained sound can trigger the detector. It cannot identify crying. **This is a test build. Do not rely on it to supervise a child.**
 
+### Direct Wi-Fi between paired Android phones
+
+Install v0.9.1 **over** the installed app on both phones. Keep the existing pairing. A v0.9 Pi and browser can stay as they are. Allow local network access if Android asks. Tap **Start monitor** on one phone and **Connect** on the other.
+
+- **Direct Wi-Fi** means this listener exchanges sound, video and status with the monitor over the local network. Once paired, the phones can start and reconnect with the Pi and internet offline. The monitor still tries to reach the Pi so a browser or another remote listener can join.
+- **Via Pi** means the app used the usual connection. This is expected on separate networks, with an older app, or when Wi-Fi blocks communication between devices. The app checks Wi-Fi on a new connection and during retries. A working Pi session stays on the Pi until the next connection.
+- Initial pairing, browser access and in-app updates still use the Pi. Local discovery needs a shared IPv4 subnet and support for multicast DNS. Some guest networks isolate devices.
+
+For a short offline check, turn off both phones’ mobile data and use Wi-Fi with its internet connection unplugged. Start a fresh session. Check **Direct Wi-Fi**, listen, lock the monitor, and verify a deliberate stop ends the connection. For a separate fallback check, restore internet access, connect directly again, then switch the listener to mobile data. Check for **Via Pi** and verify that the previous listening mode and any armed alarm return.
+
 ### Update an existing installation
 
 Stop monitoring. From the Pi checkout, run the following command as the regular login user. The update reuses the site name from the installed nginx configuration and installs the current site template. See [deployment instructions](deploy/README.md) for a customized site.
@@ -31,7 +41,7 @@ Stop monitoring. From the Pi checkout, run the following command as the regular 
 git pull --ff-only && sudo make update
 ```
 
-Install the v0.9 APK over the existing app on each phone and refresh the browser. The Pi adds a second subscriber slot if needed. Existing pairings stay in place.
+Install the latest APK over the existing app on each phone and refresh the browser. The Pi adds a second subscriber slot if needed. Existing pairings stay in place.
 
 For just the browser redesign on a working v0.9 installation, run `git pull && sudo make web` in the Pi checkout. Reload the browser between sessions. The Android app, Pi service and pairings stay as they are.
 
@@ -89,7 +99,7 @@ Use **Start standby** to check the connection and loss alarm without opening the
 - **Browser receiver.** Under **Connection loss alarm**, choose a delay and tap **Test & turn on**. Check that you hear both tones and the status changes to **On**. **Silence this alarm** quiets the current interruption. **Turn off alarm** disables further warnings on this connection. A suspended page, sleeping device, muted tab or blocked audio can prevent alerts. If **Enable alarm sound** appears, use it to resume playback. Closing or refreshing the tab ends the alarm.
 - **Power and recovery.** With v0.8 or later on all devices, a monitor using its microphone reports its battery level and charger status. By default an armed receiver alerts once when the monitor is unplugged or its unplugged battery reaches 20% or less. A single short cue after a loss alarm clears is optional and starts off. Change these options before arming.
 
-The devices use the existing HTTPS site. Audio and video pass through the Pi in encrypted blocks only while requested. This version makes no recordings. Opening **Sound settings** requests level readings. The Pi can see those readings, settings and event timing. Closing the panel stops the readings.
+Audio and video use encrypted blocks and travel only while requested. This version makes no recordings. Opening **Sound settings** requests level readings. On a relayed connection the Pi can see those readings, settings and event timing. Closing the panel stops the readings.
 
 ### First enrollment and pairing
 

@@ -66,6 +66,8 @@ class StandbyScreenTest {
     @Test fun onlyLocalStartMonitorRequestsTheMicrophoneAndDenialStaysStopped() {
         val app = RuntimeEnvironment.getApplication()
         shadowOf(app).denyPermissions(Manifest.permission.RECORD_AUDIO)
+        if (android.os.Build.VERSION.SDK_INT >= 37)
+            shadowOf(app).denyPermissions(Manifest.permission.ACCESS_LOCAL_NETWORK)
         Store(app).save(Config(MONITOR, "monitor.example.com", phone().key))
         Robolectric.buildActivity(StandbyActivity::class.java).setup().use {
             val activity = it.get()
@@ -76,6 +78,8 @@ class StandbyScreenTest {
             val request = shadow.lastRequestedPermission
             assertTrue(Manifest.permission.RECORD_AUDIO in request.requestedPermissions)
             assertFalse(Manifest.permission.CAMERA in request.requestedPermissions)
+            if (android.os.Build.VERSION.SDK_INT >= 37)
+                assertTrue(Manifest.permission.ACCESS_LOCAL_NETWORK in request.requestedPermissions)
             activity.onRequestPermissionsResult(request.requestCode, request.requestedPermissions,
                 IntArray(request.requestedPermissions.size) { PackageManager.PERMISSION_DENIED })
             assertFalse(controller.get().starting)

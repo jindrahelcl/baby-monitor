@@ -169,6 +169,91 @@ class PairingTest {
         }
     }
 
+    @Test fun directAndRelayedListenersSurviveIndependentPathChanges() = withServer { relay, ticket ->
+        val app = RuntimeEnvironment.getApplication()
+        val monitor = phone()
+        val store = Store(app, "mix")
+        val setup = Scan.parse("BM1|monitor|monitor.example.com|" + ticket, monitor.key)
+        val enrollment = Link(setup.config, ticket, monitor, store, {}, {}, relay)
+        enrollment.start()
+        until { enrollment.ready }
+        val listeners = List(2) { phone() }
+        val stores = List(2) { Store(app, "mix-sub-$it") }
+        listeners.forEachIndexed { slot, id ->
+            enrollment.invite()
+            until { enrollment.qr.isNotEmpty() }
+            val scan = Scan.parse(enrollment.qr, id.key)
+            val sub = Link(scan.config, scan.ticket, id, stores[slot], {}, {}, relay)
+            sub.start()
+            until { enrollment.candidate == id.key }
+            enrollment.approve()
+            until { sub.connected }
+            sub.stop()
+            until { !enrollment.subscribers[slot].connected }
+        }
+        enrollment.stop()
+        val room = TestRoom(monitor, store)
+        val owner = Link(setup.config, "", monitor, store, {}, {}, relay, wifi = room)
+        owner.start()
+        until { owner.ready }
+        val local = Link(stores[0].read()!!, "", listeners[0], stores[0], {}, {}, relay,
+            wifi = room.listener(listeners[0]))
+        val remote = Link(stores[1].read()!!, "", listeners[1], stores[1], {}, {}, relay)
+        local.start()
+        remote.start()
+        until { local.connected && remote.connected }
+        assertEquals("Direct Wi-Fi", local.routeLabel)
+        assertEquals("Via Pi", remote.routeLabel)
+        assertTrue(local.armAlarm())
+        assertTrue(owner.subscribers.all { it.connected })
+        owner.networkChanged()
+        assertTrue(local.connected && owner.hasDirect)
+        until { owner.ready && remote.connected }
+        room.offered = false
+        room.last!!.close()
+        until { local.connected && local.routeLabel == "Via Pi" }
+        assertTrue(local.watch.armed)
+        assertTrue(remote.connected)
+        room.offered = true
+        local.networkChanged()
+        until { local.connected && local.routeLabel == "Direct Wi-Fi" }
+        assertTrue(local.watch.armed)
+        assertTrue(owner.subscribers.all { it.connected })
+        owner.stop()
+        until { !local.connected && !remote.connected }
+        assertFalse(local.watch.armed)
+    }
+
+    @Test fun pendingOfflineRevocationClearsOnlyTheOriginalSubscriberOnThePi() = withServer { relay, ticket ->
+        val app = RuntimeEnvironment.getApplication()
+        val monitor = phone()
+        val id = phone()
+        val store = Store(app, "revocation")
+        val setup = Scan.parse("BM1|monitor|monitor.example.com|" + ticket, monitor.key)
+        val enrollment = Link(setup.config, ticket, monitor, store, {}, {}, relay)
+        enrollment.start()
+        until { enrollment.ready }
+        enrollment.invite()
+        until { enrollment.qr.isNotEmpty() }
+        val scan = Scan.parse(enrollment.qr, id.key)
+        val sub = Link(scan.config, scan.ticket, id, Store(app, "viewer"), {}, {}, relay)
+        sub.start()
+        until { enrollment.candidate == id.key }
+        enrollment.approve()
+        until { sub.connected }
+        enrollment.stop()
+        until { !sub.connected }
+        store.revoke(0, id.key)
+        assertTrue(store.pendingRevocation(0, id.key))
+        val next = Link(setup.config, "", monitor, store, {}, {}, relay, wifi = TestRoom(monitor, store))
+        next.start()
+        until { next.ready && next.subscribers.isEmpty() }
+        assertFalse(store.pendingRevocation(0, id.key))
+        next.stop()
+        store.revoke(0, id.key)
+        assertFalse(store.pendingRevocation(0, phone().key))
+    }
+
     @Test fun standalonePairing() = withServer { loopback, ticket ->
         val first = phone()
         val second = phone()

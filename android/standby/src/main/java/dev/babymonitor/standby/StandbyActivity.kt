@@ -273,6 +273,7 @@ class StandbyActivity : Activity() {
             background = tile(panel)
             setPadding(dp(16), dp(16), dp(16), dp(16))
         }
+        if (live.routeLabel.isNotEmpty()) text(live.routeLabel, 15, mint)
         if (live.versionNotice.isNotEmpty()) text(live.versionNotice, 14, warm)
         val audio = live.audio
         val detail = live.audioStatus
@@ -331,9 +332,9 @@ class StandbyActivity : Activity() {
         }
         if (monitor && audio.input != null) text(audio.options.label(), 14)
         if (monitor && audio.input == null) text("Standby · Microphone off", 15)
-        if (monitor && audio.input != null && live.connected && !audio.available && !live.multi)
+        if (monitor && audio.input != null && live.connected && !audio.available && !live.multi && !live.hasDirect)
             text("Standby connection only · Check the Pi and subscriber versions.", 14, warm)
-        if (monitor && live.ready) {
+        if (monitor && (live.ready || live.subscribers.isNotEmpty())) {
             when {
                 live.qr.isNotEmpty() -> {
                     showQr(live.qr)
@@ -350,7 +351,7 @@ class StandbyActivity : Activity() {
                 else -> {
                     val subscribers = live.subscribers
                     if (subscribers.isEmpty()) text("No subscriber approved. Keep both screens nearby for pairing.")
-                    if (subscribers.all { it.approved } && subscribers.size < (if (live.multi) 2 else 1)) {
+                    if (live.ready && subscribers.all { it.approved } && subscribers.size < (if (live.multi) 2 else 1)) {
                         action(if (subscribers.isEmpty()) "Pair a subscriber" else "Pair another subscriber") { live.invite() }
                     }
                     for (subscriber in subscribers) {
@@ -367,7 +368,7 @@ class StandbyActivity : Activity() {
                     }
                 }
             }
-        } else if (!monitor && !live.connected && !live.terminal && live.reconnects == 0) {
+        } else if (!monitor && !live.connected && !live.terminal && live.reconnects == 0 && store.read() != config) {
             text(if (live.ready) "This phone’s fingerprint" else "Match this code on the monitor.")
             code(live.localKey)
         }
@@ -734,6 +735,8 @@ class StandbyActivity : Activity() {
         if (microphone) required += Manifest.permission.RECORD_AUDIO
         if (camera) required += Manifest.permission.CAMERA
         if (Build.VERSION.SDK_INT >= 33) required += Manifest.permission.POST_NOTIFICATIONS
+        if (Build.VERSION.SDK_INT >= 37 && scan == null && store.read() == config)
+            required += Manifest.permission.ACCESS_LOCAL_NETWORK
         val missing = required.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
         if (missing.isEmpty()) return connect(config, microphone, camera)
         afterPermission = config
@@ -767,7 +770,8 @@ class StandbyActivity : Activity() {
         val config = afterPermission ?: return
         afterPermission = null
         if (results.isNotEmpty() && results.size == permissions.size &&
-            results.all { it == PackageManager.PERMISSION_GRANTED }) {
+            results.indices.all { results[it] == PackageManager.PERMISSION_GRANTED ||
+                Build.VERSION.SDK_INT >= 37 && permissions[it] == Manifest.permission.ACCESS_LOCAL_NETWORK }) {
             connect(config, withMicrophone, withCamera)
         } else {
             note = if (withCamera) "Allow camera, microphone and notifications for video. Choose Start monitor for audio only."

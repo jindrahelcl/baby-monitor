@@ -1,8 +1,8 @@
 # Baby Monitor
 
-Personal use · In progress · 22 December 2026
+Personal use · In progress · 26 December 2026
 
-Use an Android phone in the bedroom. Listen or watch from an Android phone and, optionally, a laptop at the same time. The bedroom may have poor Wi-Fi and be out of hotspot range. Assume the monitor phone has mobile data. An internet connection is required for the first version.
+Use an Android phone in the bedroom. Listen or watch from an Android phone and, optionally, a laptop at the same time. The bedroom may have poor Wi-Fi and be out of hotspot range. Assume the monitor phone has mobile data. Once paired, two Android phones should work on the same Wi-Fi even with the internet and Pi offline.
 
 ## What a session looks like
 
@@ -83,7 +83,8 @@ The order and timing values are proposals. Update status and record Android vers
 | M3 | Sound detection and automatic listening in v0.6 · Physical tests pending | Adjust detection remotely. Verify notifications without audio, five-second pre-roll, repeated triggers and return to silence. |
 | M4 | Video and two subscribers in v0.7 · Physical tests pending | Add video to Android and the browser. Run two subscribers with different modes. Stop one without disturbing the other. Verify no unwanted media in standby. |
 | M5 | Automated checks in v0.8 · Physical trial pending | Run overnight on the actual devices. Check lock, unplugging, incoming calls, automatic DND, Pi restart, relay fallback, network loss and phone reboot. Record missed alerts and recovery times. |
-| M6 | Everyday controls in v0.9 · Physical installation pending | Restore preferences without starting media, identify and revoke subscribers, check mixed versions, inspect connection details and install a private update on Android. |
+| M6 | Everyday controls in v0.9 · Field trial completed | Restore preferences without starting media, identify and revoke subscribers, check mixed versions, inspect connection details and install a private update on Android. |
+| M7 | Direct Wi-Fi in Android v0.9.1 · Device test pending | Start an already paired monitor and listener offline. Verify audio, video, the connection loss alarm, a simultaneous browser listener and fallback to the Pi. |
 
 **Planned audio quality control.** Add a sample rate selector under **Sound settings**. Let the subscriber switch remotely between 8 kHz for lower bandwidth, 16 kHz by default and 24 kHz for higher fidelity without restarting the monitor. Verify each rate on Android, the Pi relay and the browser, and measure bandwidth during live listening.
 
@@ -106,7 +107,7 @@ The order and timing values are proposals. Update status and record Android vers
 - **Start monitor** starts capture in a foreground service while the app is visible. The service keeps capture running locally through screen lock and transport changes. **Start standby** does not open the microphone. The control protocol has no command to open it.
 - Both subscribers start with playback off. After **Listen**, the monitor must verify a new signed request carrying its latest one-use challenge. It must arrive within five seconds. The monitor renews permission on each verified exchange, normally every two seconds. Stop listening cuts local playback immediately and clears the request on the next exchange. Missing renewals stop transmission even on an open socket.
 - The monitor reports recent microphone progress, system mute and client silencing where Android exposes them. The subscriber separately checks incoming audio freshness. Neither a stream of zero samples nor a moving meter proves the room is audible. Test with a real sound.
-- The Pi forwards encrypted 40 ms blocks on the existing secure WebSocket. The prototype uses mono 16 kHz IMA ADPCM, 25 packets of 348 bytes per second, about 31 MB per hour per leg before transport and control overhead. No recording or direct peer connection is implemented. An outage can interrupt playback and late frames are discarded.
+- The Pi forwards encrypted 40 ms blocks on the existing secure WebSocket. The prototype uses mono 16 kHz IMA ADPCM, 25 packets of 348 bytes per second, about 31 MB per hour per leg before transport and control overhead. No recording is implemented. An outage can interrupt playback and late frames are discarded.
 - Browser playback starts with 100 ms of buffering. The queue grows as needed up to 1.5 seconds including the next block. After 20 seconds without a comparable delay the extra reserve shrinks by 10 ms per second. Playback can slow by up to 3% or speed up by up to 4.5%. Both receivers skip packets that arrive more than 1.5 seconds late. Long outages can still cause gaps. Run `node server/tests/playback.mjs` to simulate bursts, stalls, clock drift and recovery.
 - During live listening, **Connection details** (or `#debug`) shows elapsed time and cumulative counts of packet waits over 100, 300, 600 and 1000 ms. One wait can cross several thresholds. The browser clears these counters when listening stops, the link resets or you close **Connection details**.
 - Device signatures bind the request, reply, channel, fresh probe, microphone state and ephemeral P-256 public keys. Each grant uses a fresh sender key. Both endpoints derive an AES-256-GCM key with ECDH and HKDF-SHA-256. The authenticated header contains a packet counter and elapsed time. The listener rejects duplicate, stale and invalid packets. This prototype has no independent security review. The browser depends on the integrity of the code served by the Pi.
@@ -141,7 +142,7 @@ The order and timing values are proposals. Update status and record Android vers
 
 **Automated results.** Both the Android and browser alarm tests advance a simulated clock through 12 hours. Each recorded all 36 expected alarm attempts, 48 recoveries including 12 brief network switches, and a longest recovery of 30 seconds. The tests inject outages, a silenced microphone and stalled playback. Separate cases check paused timers, blocked audio and alarm setting changes. They cannot establish real alert delivery or battery life.
 
-The relay tests restart a local server with two receivers. Chromium also reconnects through a local nginx installation. All current connections use the Pi relay. The proposed direct WebRTC connection and TURN fallback remain unimplemented, so switching between those routes is untested.
+The relay tests restart a local server with two receivers. Chromium also reconnects through a local nginx installation. The Android app can also connect directly on one Wi-Fi network. Direct connections between different networks remain future work.
 
 **Physical trial pending.** Use independent supervision throughout. First run the short test above. If you have an Android receiver, test with its screen locked. Keep the browser awake for browser tests.
 
@@ -162,6 +163,13 @@ Keep a private note of the Android versions, alarm delay, interruption, expected
 - Version warnings identify an older relay or a different peer release. Legacy devices negotiate supported features as before. An explicit incompatible protocol stops connection before a setup code is sent.
 - For the first upgrade, install v0.9 over the current app. Use a disconnected paired phone to check an empty update channel or a copy of the same version. Both should report no newer update. With a later [staged APK](../deploy/README.md#stage-an-android-update), verify Android asks for approval and preserves the pairing after installation.
 - Automated checks cover legacy and mismatched versions, saved settings, private downloads, invalid and older packages, pairing and revocation. A real system installer and the physical overnight checks still need devices.
+
+## M7 · Android on the same Wi-Fi
+
+- Already paired phones use Android network service discovery on Wi-Fi. Each advertisement uses a random service name. Only an explicit local Start opens a listener. The receiving phone accepts a candidate address only on its own Wi-Fi subnet and binds the connection to that network.
+- The paired monitor signs the fingerprint of its local TLS certificate. The subscriber checks the signature and pins that certificate for the handshake before sending its identity. Inside TLS the monitor challenges the subscriber and checks the saved approval. Probes, media grants and signed closure messages keep their existing checks. Discovery alone grants no access.
+- Each viewer uses one route at a time. Both routes require a fresh proof of the same locally started session before resuming. Channel sequence numbers are checked separately on each path. Losing the Pi leaves a working direct connection in place. The browser continues to use the Pi.
+- The [phone checks](../README.md#direct-wi-fi-between-paired-android-phones) cover Wi-Fi discovery and permissions. Automated tests use loopback TLS and synthetic audio and video. Real network isolation, lock-screen behavior and switching to mobile data still need physical testing.
 
 ## Implementation references
 

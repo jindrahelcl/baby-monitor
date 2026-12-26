@@ -117,6 +117,8 @@ class StandbyService : Service() {
         nextCheck = 0L
         screenOffProofs = 0
         pending = Link(config, ticket, id, store, ::publish, ::finish, transport,
+            wifi = if (ticket.isEmpty() && store.read() == config && transport === client)
+                WifiPath.create(this, config, id, store) else null,
             proof = { if (!power.isInteractive) screenOffProofs++ },
             input = if (microphone) LocalMic(this) else null,
             camera = if (camera) CameraFeed(this) else null,
@@ -359,7 +361,7 @@ class StandbyService : Service() {
         val checks = if (alarm.isNotEmpty()) settings else ""
         val viewers = if (current.config.role == MONITOR) current.subscribers.filter { it.connected }
             .joinToString(" · ") { "Subscriber ${it.slot + 1} · ${it.summary}" } else ""
-        return listOf(alarm, alarmProblem, current.audioStatus, current.videoStatus, current.powerLabel, viewers, current.status, checks)
+        return listOf(alarm, alarmProblem, current.audioStatus, current.videoStatus, current.powerLabel, viewers, current.status, current.routeLabel, checks)
             .filter { it.isNotEmpty() }.joinToString(" · ")
     }
 
