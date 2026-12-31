@@ -1,4 +1,4 @@
-"""One local monitor run, two independent subscribers. Run a single worker."""
+"""One local monitor run, two active listeners, independent saved pairings."""
 import asyncio
 from collections import Counter, deque
 from dataclasses import dataclass
@@ -22,6 +22,7 @@ VIDEO = "jpg1"
 POWER = "battery1"
 RELEASE = "0.9"
 PROTOCOL = "1"
+BUSY = 4008
 FRAME_SIZE = 348
 LEASE = 5
 MIC_STATES = {"ok", "unchecked", "starting", "muted", "stalled", "error"}
@@ -167,11 +168,11 @@ class Rates:
 class Viewer:
     """One approved connection, with its own grants and a single bounded writer."""
 
-    def __init__(self, session, slot, ws):
+    def __init__(self, session, slot, ws, key=None):
         self.session = session
         self.slot = slot
         self.ws = ws
-        self.key = session.trusted[slot]
+        self.key = key or session.trusted[slot]
         owner = session.owner.state
         self.audio = owner.audio and ws.state.audio
         self.sound = self.audio and owner.sound and ws.state.sound
@@ -291,7 +292,7 @@ class Viewer:
         if field(msg, "type") != "probe":
             raise ValueError
         challenge, signature = field(msg, "nonce"), field(msg, "signature")
-        recent = self.session.recent[self.slot]
+        recent = self.session.recent.setdefault(self.key, deque(maxlen=256))
         if challenge in recent or not re.fullmatch(r"[A-Za-z0-9_-]{43}", challenge):
             raise ValueError
         details = {}
@@ -407,9 +408,12 @@ class Session:
         self.owner = owner
         self.key = key
         self.multi = owner.state.multi
-        self.trusted = list(trusted if self.multi else trusted[:1])
-        self.peers = [None] * len(self.trusted)
-        self.recent = [deque(maxlen=256) for _ in self.trusted]
+        self.roster = self.multi and getattr(owner.state, "roster", False)
+        self.peers = [None] * (2 if self.multi else 1)
+        self.trusted = {i: k for i, k in enumerate(trusted[:len(self.peers)]) if k}
+        if self.roster:
+            self.trusted.update(db.additional())
+        self.recent = {}
         self.rates = Rates()
         self.id = channel
         self.run = run
@@ -418,6 +422,7 @@ class Session:
         self.pipe_expiry = None
         self.expires = 0
         self.candidate = None
+        self.claim = None
         self.guest = None
         self.inviting = None
         self.writing = asyncio.Lock()
@@ -447,6 +452,17 @@ class Session:
 
     def viewer(self, ws):
         return next((p for p in self.peers if p and p.ws is ws), None)
+
+    def connected(self, key):
+        return next((p for p in self.peers if p and p.key == key), None)
+
+    def free_channel(self, number):
+        # Older monitors tie the first two saved identities to fixed channels.
+        if number < len(self.peers) and self.peers[number] is None:
+            return number
+        if self.roster and None in self.peers:
+            return self.peers.index(None)
+        return None
 
     def forward(self, data):
         if self.multi:
@@ -494,7 +510,7 @@ class Session:
     def cancel_invite(self):
         guest = self.guest
         self.clear_ticket()
-        self.candidate = self.guest = self.inviting = None
+        self.candidate = self.guest = self.inviting = self.claim = None
         if guest:
             self.background(close(guest))
 
@@ -510,14 +526,16 @@ class Session:
 
     async def control(self, msg):
         kind = field(msg, "type")
-        slot = self.target(msg) if kind in ("reply", "sound", "kick", "revoke") else None
+        slot = self.target(msg) if kind in ("reply", "sound", "kick") else None
         self.rates.check("sound" if kind == "sound" else "control", slot)
         if kind == "invite":
-            if self.guest or None not in self.trusted:
+            if self.guest or (not self.roster and len(self.trusted) >= len(self.peers)):
                 await self.notify("cancelled")
                 return
             self.clear_ticket()
-            self.inviting = self.trusted.index(None)
+            self.inviting = 0
+            while self.inviting in self.trusted:
+                self.inviting += 1
             self.ticket, self.expires = nonce(), time.monotonic() + INVITATION_TTL
             self.offer_local_copy()
             await self.notify("invite", ticket=self.ticket)
@@ -532,28 +550,51 @@ class Session:
                 self.cancel_invite()
                 await self.notify("expired")
                 return
-            slot = self.inviting
-            self.db.trust(self.candidate, slot)
-            self.trusted[slot], guest = self.candidate, self.guest
-            self.candidate = self.guest = self.inviting = None
-            await self.paired(slot, guest)
-        elif kind in ("revoke", "kick"):
-            peer = self.peers[slot]
-            if kind == "revoke":
-                confirmation = self.closure(msg, "revoked")
-                self.db.trust(None, slot)
-                self.trusted[slot] = None
-                if self.inviting == slot:
+            number, key, guest = self.inviting, self.candidate, self.guest
+            channel = self.free_channel(number)
+            # Two direct connections can fill the monitor even if the relay is idle.
+            defer = self.roster and (channel is None or msg.get("full") == "1")
+            if defer:
+                if not guest.state.roster:
                     self.cancel_invite()
-                self.peers[slot] = None
+                    await self.notify("cancelled", reason="busy")
+                    return
+                signature = field(msg, "signature")
+                verify(self.key, signature, "paired", key, self.claim)
+            self.db.trust(key, number)
+            self.trusted[number] = key
+            self.candidate = self.guest = self.inviting = self.claim = None
+            if defer:
+                await self.notify("saved", number, key=key, full="1")
+                await send(guest, "paired", signature=signature)
+                await close(guest, 1000)
+            else:
+                await self.paired(channel, guest, key, saved=number if self.roster else None)
+        elif kind in ("revoke", "kick"):
+            if kind == "revoke":
+                if self.roster:
+                    number = self.number(msg)
+                    key = field(msg, "key")
+                    if self.trusted.get(number) != key:
+                        return  # A late action must never remove a replacement.
+                else:
+                    number = self.target(msg)
+                    key = self.trusted.get(number)
+                peer = self.connected(key)
+                confirmation = self.closure(msg, "revoked")
+                self.db.trust(None, number, expected=key)
+                self.trusted.pop(number, None)
                 if peer:
+                    self.peers[peer.slot] = None
                     peer.stop_media()
                     self.background(peer.finish("revoked", confirmation))
-                await self.notify("revoked", slot)
-            elif peer:
+                await self.notify("revoked", number, **({"key": key} if self.roster else {}))
+            elif (peer := self.peers[slot]):
+                if self.roster and field(msg, "key") != peer.key:
+                    return
                 self.peers[slot] = None
                 peer.abort()
-                self.background(close(peer.ws))
+                self.background(close(peer.ws, BUSY if msg.get("reason") == "busy" else 1008))
                 await self.notify("left", slot)
         elif kind in ("sound", "reply"):
             peer = self.peers[slot]
@@ -565,12 +606,21 @@ class Session:
         else:
             raise ValueError
 
-    async def paired(self, slot, ws):
+    @staticmethod
+    def number(msg):
+        value = field(msg, "slot")
+        if not re.fullmatch(r"0|[1-9][0-9]{0,9}", value):
+            raise ValueError
+        return int(value)
+
+    async def paired(self, slot, ws, key=None, *, saved=None):
         binding = {}
         if self.run:
             binding = dict(run=self.run.identifier, sequence=str(self.run.sequence),
                            signature=self.run.signature)
-        peer = self.peers[slot] = Viewer(self, slot, ws)
+        peer = self.peers[slot] = Viewer(self, slot, ws, key)
+        if saved is not None:
+            await self.notify("saved", saved, key=key, full="0")
         capability = {"audio": AUDIO} if peer.audio else {}
         if peer.sound:
             capability["sound"] = SOUND
@@ -588,20 +638,25 @@ class Session:
     async def join(self, ws, key, ticket):
         if key == self.key:
             raise ValueError
-        if not ticket and key in self.trusted:
-            slot = self.trusted.index(key)
-            if self.peers[slot]:
+        if not ticket and key in self.trusted.values():
+            if self.connected(key):
                 raise ValueError
-            await self.paired(slot, ws)
+            number = next(i for i, k in self.trusted.items() if k == key)
+            channel = self.free_channel(number)
+            if channel is None:
+                await close(ws, BUSY)
+                return
+            await self.paired(channel, ws, key)
         else:
             if (not self.ticket or ticket != self.ticket or time.monotonic() >= self.expires
-                    or key in self.db.subscribers()):
+                    or self.db.approved(key)):
                 raise ValueError
             self.clear_ticket()
-            self.candidate, self.guest = key, ws
+            self.candidate, self.guest, self.claim = key, ws, ticket
             await send(ws, "waiting")
             if ws is self.guest:
-                await self.notify("candidate", self.inviting, key=key)
+                flags = {"saveOnly": "1"} if self.roster and ws.state.roster else {}
+                await self.notify("candidate", self.inviting, key=key, **flags)
 
     def finish(self, confirmations=None):
         # Detach everyone synchronously, before a replacement monitor can become ready.
@@ -620,7 +675,7 @@ def create_app(path=None):
     db = Registry(path)
     active = None
     interrupted = set()
-    before_restart = set(db.subscribers())
+    before_restart = set(db.subscribers()) | set(db.additional().values())
 
     # Remove a stale, empty FIFO after an unclean shutdown.
     endpoint = path.with_name("invitation")
@@ -691,6 +746,7 @@ def create_app(path=None):
             ws.state.sound = auth.get("sound") == SOUND
             ws.state.video = auth.get("video") == VIDEO and ws.state.audio and ws.state.sound
             ws.state.multi = auth.get("multi") == "2"
+            ws.state.roster = auth.get("roster") == "1"
             ws.state.power = auth.get("power") == POWER
             if role == "monitor":
                 run = MonitorRun.check(auth, key, channel)
@@ -708,7 +764,14 @@ def create_app(path=None):
                 interrupted = before_restart = set()
                 active = session = Session(db, ws, key, trusted, channel, run)
                 fields = dict(multi="2", key2=trusted[1] or "") if session.multi else {}
-                await session.notify("ready", session=session.id, key=trusted[0] or "", **fields)
+                # Keep the snapshot and ready ahead of any concurrent joins.
+                async with session.writing:
+                    if session.roster:
+                        fields["roster"] = "1"
+                        for number, saved in session.trusted.items():
+                            if number >= 2:
+                                await send(ws, "listener", slot=str(number), key=saved)
+                    await send(ws, "ready", session=session.id, key=trusted[0] or "", **fields)
                 if previous:
                     await asyncio.gather(retiring, close(previous.owner, 1001))
             else:
@@ -719,7 +782,7 @@ def create_app(path=None):
                     if not ticket and (key in interrupted or restarting):
                         close_code = 1013
                     return
-                if not ticket and key in session.trusted and session.peers[session.trusted.index(key)] and ws.state.audio:
+                if not ticket and session.connected(key) and ws.state.audio:
                     close_code = 1013
                     return
                 await session.join(ws, key, ticket)
@@ -762,7 +825,7 @@ def create_app(path=None):
             if session and ws is session.owner:
                 if active is session:
                     active = None
-                    interrupted = set(session.trusted)
+                    interrupted = set(session.trusted.values())
                     await session.finish()
             elif session and (peer := session.viewer(ws)):
                 session.peers[peer.slot] = None

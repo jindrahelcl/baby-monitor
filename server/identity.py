@@ -76,6 +76,12 @@ class Registry:
             db.execute("CREATE TRIGGER IF NOT EXISTS forget_secondary AFTER UPDATE OF owner ON devices "
                        "WHEN NEW.owner IS NULL BEGIN UPDATE devices SET subscriber2=NULL WHERE id=1; END")
             db.execute("INSERT OR IGNORE INTO devices(id) VALUES(1)")
+            # Retain the original columns for old monitors and Pi rollbacks.
+            # These numbers identify saved pairings, never live media channels.
+            db.execute("CREATE TABLE IF NOT EXISTS listeners (id INTEGER PRIMARY KEY CHECK(id>=2), "
+                       "public_key TEXT NOT NULL UNIQUE)")
+            db.execute("CREATE TRIGGER IF NOT EXISTS forget_listeners AFTER UPDATE OF owner ON devices "
+                       "WHEN NEW.owner IS NULL BEGIN DELETE FROM listeners; END")
 
     def issue(self, *, reset_pairing=False):
         token = nonce()
@@ -105,7 +111,9 @@ class Registry:
 
     def approved(self, key):
         with closing(sqlite3.connect(self.path)) as db:
-            return key in db.execute("SELECT owner, subscriber, subscriber2 FROM devices WHERE id=1").fetchone()
+            return bool(key) and (key in db.execute(
+                "SELECT owner, subscriber, subscriber2 FROM devices WHERE id=1").fetchone()
+                or db.execute("SELECT 1 FROM listeners WHERE public_key=?", (key,)).fetchone() is not None)
 
     def subscriber(self):
         return self.subscribers()[0]
@@ -114,18 +122,32 @@ class Registry:
         with closing(sqlite3.connect(self.path)) as db:
             return db.execute("SELECT subscriber, subscriber2 FROM devices WHERE id=1").fetchone()
 
-    def trust(self, key, slot=0):
-        if slot not in (0, 1):
+    def additional(self):
+        with closing(sqlite3.connect(self.path)) as db:
+            return dict(db.execute("SELECT id, public_key FROM listeners ORDER BY id"))
+
+    def trust(self, key, slot=0, *, expected=None):
+        if type(slot) is not int or slot < 0:
             raise ValueError
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("BEGIN IMMEDIATE")
             owner, first, second = db.execute(
                 "SELECT owner, subscriber, subscriber2 FROM devices WHERE id=1").fetchone()
             keys = [first, second]
-            if key and (not owner or keys[slot] or key in (owner, keys[1 - slot])):
+            current = keys[slot] if slot < 2 else next((row[0] for row in db.execute(
+                "SELECT public_key FROM listeners WHERE id=?", (slot,))), None)
+            if expected is not None and current != expected:
+                raise ValueError("This listener has changed.")
+            if key is not None and (not key or not owner or current or key in (owner, first, second)
+                                    or db.execute("SELECT 1 FROM listeners WHERE public_key=?", (key,)).fetchone()):
                 raise ValueError("This device or slot is already paired.")
-            keys[slot] = key
-            db.execute("UPDATE devices SET subscriber=?, subscriber2=? WHERE id=1", keys)
+            if slot < 2:
+                keys[slot] = key
+                db.execute("UPDATE devices SET subscriber=?, subscriber2=? WHERE id=1", keys)
+            elif key is None:
+                db.execute("DELETE FROM listeners WHERE id=?", (slot,))
+            else:
+                db.execute("INSERT INTO listeners(id, public_key) VALUES(?, ?)", (slot, key))
 
 
 if __name__ == "__main__":

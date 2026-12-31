@@ -755,6 +755,98 @@ class Tests(unittest.IsolatedAsyncioTestCase):
         await read(mon, "revoked")
         self.assertEqual(self.db.subscribers(), (None, other.key))
 
+    async def open_roster(self):
+        mon, challenge = await self.handshake()
+        await send(mon, "auth", **self.owner.monitor_auth(challenge, nonce(), 0), multi="2", roster="1")
+        for number, key in self.db.additional().items():
+            self.assertEqual(await read(mon, "listener"), dict(type="listener", slot=str(number), key=key))
+        ready = await read(mon, "ready")
+        self.assertEqual(ready["roster"], "1")
+        self.session = ready["session"]
+        return mon
+
+    async def test_saved_listeners_do_not_consume_channels(self):
+        self.db.authenticate_owner(self.owner.key, self.db.issue())
+        phones = [self.sub, Phone(), Phone(), Phone()]
+        for i in range(2):
+            self.db.trust(phones[i].key, i)
+        mon = await self.open_roster()
+        guest = await self.candidate(mon, phones[2], 2)
+        await send(mon, "approve", key=phones[2].key)
+        self.assertEqual((await read(mon, "saved"))["slot"], "2")
+        self.assertEqual((await read(mon, "joined"))["slot"], "0")
+        await read(guest, "joined")
+        a = await self.login(phones[0])
+        self.assertEqual((await read(mon, "joined"))["slot"], "1")
+        await read(a, "joined")
+        busy = await self.login(phones[1])
+        await busy.wait_closed()
+        self.assertEqual(busy.close_code, 4008)
+
+        # A full monitor signs a pairing receipt without starting a third stream.
+        await send(mon, "invite")
+        ticket = (await read(mon, "invite"))["ticket"]
+        fourth, challenge = await self.open()
+        key = phones[3].key
+        await send(fourth, "auth", **phones[3].auth("subscriber", challenge, ticket), roster="1")
+        await read(fourth, "waiting")
+        self.assertEqual((await read(mon, "candidate"))["saveOnly"], "1")
+        signature = self.owner.sign("paired", key, ticket)
+        await send(mon, "approve", key=key, full="1", signature=signature)
+        self.assertEqual((await read(mon, "saved"))["full"], "1")
+        self.assertEqual((await read(fourth, "paired"))["signature"], signature)
+        self.assertTrue(self.db.approved(key))
+        self.assertEqual(self.db.subscribers(), (phones[0].key, phones[1].key))
+        self.assertEqual(self.db.additional(), {2: phones[2].key, 3: key})
+        await send(mon, "revoke", slot="1", key=phones[1].key)
+        self.assertEqual((await read(mon, "revoked"))["slot"], "1")
+        await send(mon, "revoke", slot="2", key=phones[2].key)
+        self.assertEqual((await read(mon, "revoked"))["slot"], "2")
+        await read(guest, "revoked")
+        self.assertFalse(self.db.approved(phones[2].key))
+        await self.denied(await self.login(phones[2]))
+        # A delayed revocation for the old occupant cannot touch a new one.
+        await send(mon, "revoke", slot="3", key=phones[2].key)
+        for _ in range(2):
+            now = await self.login(phones[3])
+            self.assertEqual((await read(mon, "joined"))["slot"], "0")
+            await read(now, "joined")
+            await now.close()
+            await read(mon, "left")
+        n = nonce()
+        await send(a, "probe", nonce=n, signature=phones[0].sign("probe", self.session, n))
+        self.assertEqual((await read(mon, "probe"))["slot"], "1")
+        await send(mon, "stop")
+        await read(a, "ended")
+        restarted = await self.open_roster()
+        returning = await self.login(phones[3])
+        self.assertEqual((await read(restarted, "joined"))["key"], key)
+        await read(returning, "joined")
+
+    async def test_many_saved_devices_survive_upgrade_and_reset_together(self):
+        self.db.authenticate_owner(self.owner.key, self.db.issue())
+        phones = [Phone() for _ in range(24)]
+        for index, phone in enumerate(phones):
+            self.db.trust(phone.key, index)
+        with self.assertRaises(ValueError):
+            self.db.trust(phones[17].key, 24)
+        with self.assertRaises(ValueError):
+            self.db.trust(None, 23, expected=phones[22].key)
+        self.assertEqual(len(Registry(self.path).additional()), 22)
+        old = await self.multi_monitor()
+        await self.denied(await self.login(phones[-1]))
+        await send(old, "stop")
+        await old.wait_closed()
+        mon = await self.open_roster()
+        last = await self.login(phones[-1])
+        self.assertEqual((await read(mon, "joined"))["key"], phones[-1].key)
+        await read(last, "joined")
+        await send(mon, "stop")
+        await read(last, "ended")
+        self.db.issue(reset_pairing=True)
+        self.assertEqual(self.db.additional(), {})
+        self.assertTrue(all(not self.db.approved(p.key) for p in phones))
+
     async def video_join(self, mon, slot):
         ws, challenge = await self.open()
         await send(ws, "auth", **self.devices[slot].auth("subscriber", challenge),
