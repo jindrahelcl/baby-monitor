@@ -697,6 +697,54 @@ async def check_layout(page):
     await page.set_viewport_size(original)
 
 
+async def full_monitor_pairing(tmp, page, owner, open_socket):
+    """Keep both streams occupied while pairing and reloading a browser."""
+    db = Registry(tmp / "devices.sqlite3")
+    for i, key in enumerate(db.subscribers()):
+        if key:
+            db.trust(None, i)
+    first, second = Phone(), Phone()
+    db.trust(first.key, 0)
+    db.trust(second.key, 1)
+    monitor = await open_socket()
+    auth = owner.auth("monitor", (await read(monitor, "challenge"))["nonce"])
+    await send(monitor, "auth", **auth, multi="2", roster="1")
+    session = (await read(monitor, "ready"))["session"]
+    peers = []
+    for phone in (first, second):
+        guest = await open_socket()
+        await send(guest, "auth", **phone.auth("subscriber", (await read(guest, "challenge"))["nonce"]))
+        await read(monitor, "joined")
+        await read(guest, "joined")
+        peers.append(guest)
+    await send(monitor, "invite")
+    ticket = (await read(monitor, "invite"))["ticket"]
+    await page.click("#manual")
+    await page.fill("#invitation", f"BM1|subscriber|127.0.0.1|{ticket}|{owner.key}")
+    await page.click("#request")
+    candidate = await read(monitor, "candidate")
+    assert candidate["slot"] == "2" and candidate["saveOnly"] == "1"
+    key = candidate["key"]
+    await send(monitor, "approve", key=key, full="1", signature=owner.sign("paired", key, ticket))
+    await read(monitor, "saved")
+    await expect(page.locator("#notice")).to_contain_text("Paired. Two listeners")
+    await page.reload()
+    await page.click("#connect")
+    await expect(page.locator("#notice")).to_contain_text("Two listeners are connected")
+    await peers[0].close()
+    await read(monitor, "left")
+    await page.click("#connect")
+    assert (await read(monitor, "joined"))["key"] == key
+    probe = await read(monitor, "probe")
+    n = probe["nonce"]
+    verify(key, probe["signature"], "probe", session, n)
+    await send(monitor, "reply", slot="0", nonce=n, signature=owner.sign("reply", session, n))
+    await expect(page.locator("#status")).to_have_text("Connected")
+    await send(monitor, "stop")
+    await read(peers[1], "ended")
+    await monitor.close()
+
+
 async def exercise(tmp, browser, restart_relay):
     owner = Phone()
     ticket = Registry(tmp / "devices.sqlite3").issue()
@@ -934,6 +982,7 @@ async def exercise(tmp, browser, restart_relay):
     await expect(page.locator("#manual")).to_be_visible()
     await page.reload()
     await expect(page.locator("#manual")).to_be_visible()
+    await full_monitor_pairing(tmp, page, owner, open_socket)
     assert not errors
 
 

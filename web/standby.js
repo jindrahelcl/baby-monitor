@@ -145,7 +145,7 @@ export class Link {
     this.sound.meter = false;
     this.listener.clear();
     this.viewer.clear();
-    if (this.session && ["timeout", "lost", "away"].includes(reason)) {
+    if (this.session && ["timeout", "lost", "away", "busy"].includes(reason)) {
       this.retryAt = Date.now() + this.backoff;
       this.checkAt(this.retryAt);
       this.backoff = Math.min(this.backoff * 2, 15000);
@@ -331,7 +331,8 @@ class Attempt {
       }).catch(() => this.close("invalid"));
     };
     this.socket.onclose = event => {
-      const reason = event.code === 1008 ? "declined" : event.code === 1013 ? "away" : "lost";
+      const reason = event.code === 4008 ? "busy" : event.code === 1008 ? "declined" :
+        event.code === 1013 ? "away" : "lost";
       queue.then(() => this.close(reason));
     };
   }
@@ -357,8 +358,10 @@ class Attempt {
       decode(msg.nonce, 32);
       const ticket = this.ticket;
       this.ticket = "";
+      this.claim = ticket;
       this.state = ticket ? "pairing" : "returning";
       const auth = { role: "subscriber", release, protocol, key: this.device.key, ticket, audio: "ima1", sound: "gate1" };
+      auth.roster = "1";
       auth.power = powerFormat;
       if (typeof createImageBitmap === "function") auth.video = videoFormat;
       if (this.expectedSession) auth.resume = "1";
@@ -370,7 +373,16 @@ class Attempt {
       this.update("waiting");
       return;
     }
+    if (msg.type === "paired" && this.state === "waiting") {
+      // The monitor can approve this browser while both streams are occupied.
+      requireValid(this.claim && Date.now() < this.deadline);
+      requireValid(await crypto.subtle.verify(signing, this.device.monitor, decode(msg.signature, 64),
+        message("paired", this.device.key, this.claim)));
+      this.claim = "";
+      return this.close("paired");
+    }
     if (msg.type === "joined" && ["waiting", "returning"].includes(this.state)) {
+      this.claim = "";
       requireValid(msg.key === this.device.owner);
       this.binding = await monitorSession(msg, this.device.monitor);
       if (this.closed) return;

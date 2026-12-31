@@ -165,6 +165,7 @@ function terminal(message) {
 }
 
 const failures = {
+  busy: "Two listeners are connected. Try again when one disconnects.",
   incompatible: "Incompatible Pi version. Update the Pi and refresh this tab.",
   ended: "Monitor stopped.",
   away: "The phone didn’t reply. Check that the monitor is running and try again.",
@@ -280,12 +281,17 @@ function connect(device, ticket = "") {
       el("fingerprint").textContent = device.fingerprint;
     } else if (state === "verifying") {
       view("pending", "Connecting", "Verifying monitor…", "Waiting for the phone to reply.", "Cancel");
-    } else if (state === "connected") {
+    } else if (state === "connected" || state === "paired") {
       if (!saved) {
         saved = device;
         storage.save(device).catch(() => {
-          if (current === generation) notice("Pairing only lasts in this tab. Allow site storage to reconnect later.");
+          if (saved === device) notice("Pairing only lasts in this tab. Allow site storage to reconnect later.");
         });
+      }
+      if (state === "paired") {
+        link = null;
+        home("Paired. Two listeners are connected. You can connect when one disconnects.");
+        return;
       }
       if (document.body.dataset.panel !== "metrics") {
         nameLabel();
@@ -351,7 +357,7 @@ function connect(device, ticket = "") {
       let message = failures[state];
       if (state === "declined") message = saved ?
         "Connection declined. Check that the monitor is running, this browser is approved and no other tab is connected." :
-        "Invitation closed or expired. Tap Pair a subscriber again on the monitor.";
+        "Invitation closed or expired. Tap Pair a listener again on the monitor.";
       home(message);
     }
   }
