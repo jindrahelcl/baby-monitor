@@ -211,6 +211,7 @@ function alarmPanel(value) {
     // A zoomed camera or expanded settings must never hide the silence action.
     if (document.fullscreenElement === el("viewer")) document.exitFullscreen().catch(() => {});
     el("tuning").open = false;
+    el("white-noise").open = false;
     el("loss").scrollIntoView({ block: "nearest" });
   }
   if (moveFocus) el("arm").focus({ preventScroll: true });
@@ -232,6 +233,7 @@ function interruption(panel, status, title, detail) {
 }
 
 function connect(device, ticket = "") {
+  noisePanel(null);
   view("pending", "Connecting", "Connecting…", "Waiting for the monitor.", "Cancel");
   const current = ++generation;
   let longest = 0;
@@ -267,6 +269,8 @@ function connect(device, ticket = "") {
     } else if (state === "report") {
       el("session-report").hidden = false;
       setText("session-totals", value);
+    } else if (state === "noise") {
+      noisePanel(value);
     } else if (state === "power") {
       el("power-choice").hidden = el("power").hidden = !value;
       if (value) {
@@ -438,6 +442,41 @@ const modes = [
 function setText(id, text) {
   if (el(id).textContent !== text) el(id).textContent = text;
 }
+
+let speaker;
+function noisePanel(value) {
+  const panel = el("white-noise");
+  panel.hidden = !value;
+  if (!value) {
+    panel.open = false;
+    speaker = null;
+    return;
+  }
+  // Keep the user's unsaved edits through regular status renewals.
+  if (speaker?.revision !== value.revision) {
+    el("noise-volume").value = value.volume;
+    setText("noise-level", value.volume + "%");
+    el("noise-timer").value = value.minutes;
+  }
+  speaker = value;
+  const playing = value.volume + "% · " + (value.minutes ? value.left + " min left" : "No timer");
+  setText("noise-state", value.pending ? "Updating…" : value.playing ? playing :
+    value.mode === "muted" ? "Phone muted" : value.mode === "error" ? "Playback stopped" : "Off");
+  setText("noise-info", value.mode === "muted" ? "Turn up media volume on the bedroom phone and try again." :
+    value.mode === "error" ? "Check the bedroom phone’s speaker and try again." : "");
+  setText("noise-start", value.playing ? "Apply changes" : "Start white noise");
+  el("noise-stop").hidden = !value.playing;
+  for (const id of ["noise-volume", "noise-timer", "noise-start", "noise-stop"]) el(id).disabled = value.pending;
+}
+
+el("noise-volume").oninput = () => setText("noise-level", el("noise-volume").value + "%");
+function setNoise(stop) {
+  if (!speaker || !link?.setNoise(speaker.revision, stop ? 0 : Number(el("noise-volume").value),
+      stop ? 0 : Number(el("noise-timer").value)))
+    setText("noise-info", "Wait for a fresh monitor reply and try again.");
+}
+el("noise-start").onclick = () => setNoise(false);
+el("noise-stop").onclick = () => setNoise(true);
 
 function soundPanel(sound) {
   el("volume-row").hidden = !["live", "auto"].includes(sound.mode);

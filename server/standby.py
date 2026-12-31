@@ -20,6 +20,7 @@ AUDIO = "ima1"
 SOUND = "gate1"
 VIDEO = "jpg1"
 POWER = "battery1"
+NOISE = "white1"
 RELEASE = "0.9"
 PROTOCOL = "1"
 BUSY = 4008
@@ -52,6 +53,27 @@ def sound_request(value, listen, permit):
     mode, meter = parts[:2]
     if (mode not in {"idle", "live", "auto", "notify"} or meter not in {"0", "1"}
             or bool(listen) != (mode in {"live", "auto"}) or (not permit and value != "idle,0")):
+        raise ValueError
+
+
+def noise_request(value, permit):
+    if not value:
+        return
+    if not permit or not re.fullmatch(r"(?:0|[1-9][0-9]{0,8}),(?:0,0|(?:[1-9][0-9]?|100),(?:0|15|30|60))", value):
+        raise ValueError
+
+
+def noise_report(value):
+    mode, revision, volume, minutes, left = value.split(",")
+    if mode not in {"on", "off", "error", "muted"} or volume == "0":
+        raise ValueError
+    noise_request(f"{revision},{volume},{minutes}", True)
+    if not re.fullmatch(r"0|[1-9][0-9]?", left):
+        raise ValueError
+    if mode == "on" and minutes != "0":
+        if not 1 <= int(left) <= int(minutes):
+            raise ValueError
+    elif left != "0":
         raise ValueError
 
 
@@ -178,6 +200,8 @@ class Viewer:
         self.sound = self.audio and owner.sound and ws.state.sound
         self.video = self.sound and owner.video and ws.state.video
         self.power = self.sound and getattr(owner, "power", False) and getattr(ws.state, "power", False)
+        self.noise = self.sound and getattr(owner, "noise", False) and getattr(ws.state, "noise", False)
+        self.noise_command = ""
         self.rates = Rates()
         self.pending_probe = None
         self.request = self.granted = self.answered = ""
@@ -318,7 +342,13 @@ class Viewer:
                     public_key(watch)
                 details["watch"] = watch
                 extra += (watch,)
+            if self.noise:
+                command = field(msg, "noise")
+                noise_request(command, permit)
+                details["noise"] = command
+                extra += (command,)
             verify(self.key, signature, "probe", self.session.id, challenge, permit, listen, *extra)
+            self.noise_command = details.get("noise", "")
             if not listen or listen != self.listen or request != self.request:
                 self.audio_until = 0
                 self.blocks.clear()
@@ -382,6 +412,11 @@ class Viewer:
                     raise ValueError
                 details["power"] = power
                 extra += (power,)
+            if self.noise:
+                status = field(msg, "noise")
+                noise_report(status)
+                details["noise"] = status
+                extra += (self.noise_command, status)
             verify(self.session.key, signature, "reply", self.session.id, challenge,
                    self.listen, state, permit, source, *extra)
             self.sending = not self.sound or accepts_audio(self.request, report)
@@ -628,6 +663,8 @@ class Session:
             capability["video"] = VIDEO
         if peer.power:
             capability["power"] = POWER
+        if peer.noise:
+            capability["noise"] = NOISE
         # The owner must see joined before a fast subscriber's first probe.
         await self.notify("joined", slot, viewer=peer, key=peer.key,
                           peerRelease=ws.state.release, **capability)
@@ -748,6 +785,7 @@ def create_app(path=None):
             ws.state.multi = auth.get("multi") == "2"
             ws.state.roster = auth.get("roster") == "1"
             ws.state.power = auth.get("power") == POWER
+            ws.state.noise = auth.get("noise") == NOISE
             if role == "monitor":
                 run = MonitorRun.check(auth, key, channel)
                 previous = active

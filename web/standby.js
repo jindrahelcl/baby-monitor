@@ -7,6 +7,17 @@ import { videoFormat, Watcher } from "./video.js";
 
 export const release = "0.9";
 const protocol = "1";
+const noiseFormat = "white1";
+
+export function noiseStatus(value) {
+  requireValid(typeof value === "string" &&
+    /^(on|off|muted|error),(0|[1-9][0-9]{0,8}),([1-9][0-9]?|100),(0|15|30|60),(0|[1-9][0-9]?)$/.test(value));
+  const [mode, ...numbers] = value.split(",");
+  const [revision, volume, minutes, left] = numbers.map(Number);
+  const playing = mode === "on";
+  requireValid(playing && minutes ? left > 0 && left <= minutes : left === 0);
+  return { mode, playing, revision, volume, minutes, left };
+}
 
 export function versionNotice(relay, monitor) {
   if (relay !== release) return relay ? "Pi and browser versions differ. Update the Pi and refresh this tab." :
@@ -142,6 +153,7 @@ export class Link {
     clearTimeout(this.checkTimer);
     const confirmed = this.attempt?.confirmed;
     this.attempt = null;
+    this.update("noise", null);
     this.sound.meter = false;
     this.listener.clear();
     this.viewer.clear();
@@ -267,6 +279,19 @@ export class Link {
     this.refresh();
   }
 
+  setNoise(revision, volume, minutes) {
+    const attempt = this.attempt;
+    const now = Date.now();
+    if (this.closed || !attempt?.noise || attempt.closed || attempt.status?.revision !== revision ||
+        !attempt.permit || attempt.queuedNoise || attempt.sentNoise || now < attempt.proof || now - attempt.proof >= warningMs ||
+        !Number.isInteger(volume) || volume < 0 || volume > 100 || ![0, 15, 30, 60].includes(minutes) ||
+        (!volume && minutes)) return false;
+    attempt.queuedNoise = { revision, value: [revision, volume, minutes].join(","), at: now };
+    this.update("noise", { ...attempt.status, pending: true });
+    this.refresh();
+    return true;
+  }
+
   refresh() {
     const attempt = this.attempt;
     if (attempt?.mic && !attempt.pending) attempt.probe().catch(() => attempt.close("lost"));
@@ -363,6 +388,7 @@ class Attempt {
       const auth = { role: "subscriber", release, protocol, key: this.device.key, ticket, audio: "ima1", sound: "gate1" };
       auth.roster = "1";
       auth.power = powerFormat;
+      auth.noise = noiseFormat;
       if (typeof createImageBitmap === "function") auth.video = videoFormat;
       if (this.expectedSession) auth.resume = "1";
       return this.send("auth", auth, "subscriber", msg.nonce, ticket);
@@ -393,6 +419,7 @@ class Attempt {
       this.video = controls && msg.video === videoFormat;
       this.peerRelease = msg.peerRelease;
       this.power = controls && msg.power === powerFormat;
+      this.noise = controls && msg.noise === noiseFormat;
       if (!this.video) this.viewer.stop();
       if (this.expectedSession && !controls && ["notify", "auto"].includes(this.sound.mode))
         return this.close("unavailable");
@@ -446,6 +473,7 @@ class Attempt {
         fields.push(this.watch, msg.camera, msg.image);
       }
       if (this.power) fields.push(msg.power);
+      if (this.noise) fields.push(this.sentNoise, msg.noise);
     }
     const valid = await crypto.subtle.verify(signing, this.device.monitor, decode(msg.signature, 64),
       message("reply", this.session, this.pending, ...fields));
@@ -469,6 +497,10 @@ class Attempt {
       if (this.closed) return;
       this.mic = msg.mic;
       if (this.power) this.supply = monitorPower(msg.power);
+      if (this.noise) {
+        this.status = noiseStatus(msg.noise);
+        this.sentNoise = "";
+      }
       if (this.sound.enabled) this.sound.receive(this.listener, msg.sound, this.granted);
       if (this.video)
         this.viewer.accept(this.session, this.pending, this.watch, msg.camera, msg.image, this.sent);
@@ -477,10 +509,11 @@ class Attempt {
     this.proof = now;
     this.deadline = now + 12000;
     this.update("connected", now - this.sent);
+    if (this.noise) this.update("noise", { ...this.status, pending: !!this.queuedNoise });
     this.update("versions", versionNotice(this.relayRelease, this.peerRelease));
     this.update("audio", this.audio ? this.sound.status(this.listener, this.mic) : null);
     this.update("video", this.video ? this.viewer.status(now) : null);
-    if (this.audio && (this.requested !== this.listener.key || this.sound.needsUpdate(this.granted) ||
+    if (this.audio && (this.queuedNoise || this.requested !== this.listener.key || this.sound.needsUpdate(this.granted) ||
         this.video && this.watch !== this.viewer.key))
       return this.probe();
   }
@@ -502,6 +535,13 @@ class Attempt {
       if (this.video) {
         this.watch = data.watch = this.permit ? this.viewer.key : "";
         extra.push(this.watch);
+      }
+      if (this.noise) {
+        const change = this.queuedNoise;
+        this.queuedNoise = null;
+        this.sentNoise = data.noise = change && this.permit && change.revision === this.status?.revision &&
+          this.sent >= change.at && this.sent - change.at < warningMs ? change.value : "";
+        extra.push(this.sentNoise);
       }
       return this.send("probe", data, this.session, this.pending, this.permit, this.requested, ...extra);
     }

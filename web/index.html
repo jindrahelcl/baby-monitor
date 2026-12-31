@@ -174,6 +174,30 @@
                 <p>Current settings · <span id="applied"></span></p>
               </div>
             </details>
+            <details id="white-noise" hidden>
+              <summary>
+                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 7Q7 3 12 7T22 7M2 12Q7 8 12 12T22 12M2 17Q7 13 12 17T22 17"/></svg>
+                White noise <span id="noise-state" role="status"></span>
+              </summary>
+              <div class="tuning-body">
+                <p>Plays on the bedroom phone. Start low and check that sound alerts still work.</p>
+                <label for="noise-volume">White noise volume <output id="noise-level" for="noise-volume">20%</output></label>
+                <input id="noise-volume" type="range" min="1" max="100" value="20">
+                <div class="intervals">
+                  <label>Stop after
+                    <select id="noise-timer">
+                      <option value="15">15 minutes</option><option value="30" selected>30 minutes</option>
+                      <option value="60">1 hour</option><option value="0">No timer</option>
+                    </select>
+                  </label>
+                </div>
+                <div class="noise-actions">
+                  <button id="noise-start">Start white noise</button>
+                  <button id="noise-stop" class="secondary" hidden>Stop white noise</button>
+                </div>
+                <p id="noise-info" role="status"></p>
+              </div>
+            </details>
           </div>
           <div id="loss">
             <div class="alarm-row">

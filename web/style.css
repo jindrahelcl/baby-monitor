@@ -233,7 +233,11 @@ meter::-webkit-meter-optimum-value { background: #3c9b78 }
 #tuning { margin-top: 3px }
 .tuning-body { padding-block: 4px 14px }
 .tuning-body label { color: var(--ink); font-weight: 600; display: block; margin-top: 16px }
-#threshold-value { float: right; font-weight: 450; font-variant-numeric: tabular-nums }
+#threshold-value, #noise-level { float: right; font-weight: 450; font-variant-numeric: tabular-nums }
+#noise-state { font-size: .83rem; font-weight: 500; font-variant-numeric: tabular-nums }
+.noise-actions { display: flex; flex-wrap: wrap; gap: 8px }
+.noise-actions button { flex: 1 1 auto }
+#noise-info:not(:empty) { margin-top: 8px }
 .range { display: grid; margin-top: 4px }
 .range > * { grid-area: 1 / 1; align-self: center }
 #threshold { background: transparent; appearance: none; z-index: 1 }

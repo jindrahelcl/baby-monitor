@@ -21,7 +21,7 @@ from websockets.asyncio.client import connect
 from websockets.exceptions import ConnectionClosed, InvalidStatus
 
 from identity import Registry, decode, encode, nonce
-from standby import create_app
+from standby import create_app, noise_report, noise_request
 
 
 class Phone:
@@ -51,6 +51,27 @@ async def read(ws, kind, timeout=3):
     obj = json.loads(await asyncio.wait_for(ws.recv(), timeout))
     assert obj["type"] == kind, obj["type"]
     return obj
+
+
+class WhiteNoiseTests(unittest.TestCase):
+    def test_commands_require_a_permit_and_canonical_ranges(self):
+        noise_request("", "")
+        noise_request("0,1,15", "permit")
+        noise_request("3,100,0", "permit")
+        noise_request("4,0,0", "permit")
+        with self.assertRaises(ValueError):
+            noise_request("0,20,30", "")
+        for value in ("0,0,15", "0,101,0", "0,20,5", "00,20,15", "1,20,30,0", "0,1,60\n"):
+            with self.assertRaises(ValueError):
+                noise_request(value, "permit")
+
+    def test_status_matches_timer(self):
+        noise_report("on,3,10,0,0")
+        noise_report("on,4,50,60,1")
+        noise_report("muted,5,50,30,0")
+        for value in ("on,1,10,15,16", "off,2,10,15,1", "on,3,0,0,0", "on,4,10,60,0"):
+            with self.assertRaises(ValueError):
+                noise_report(value)
 
 
 class Tests(unittest.IsolatedAsyncioTestCase):

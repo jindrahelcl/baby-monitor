@@ -337,6 +337,55 @@ async def mode_layout(page):
     })""")
 
 
+async def noise_check(page, start, owner, key):
+    """Signed controls work with the listener idle and never request audio."""
+    phone, session = await start("", nonce(), audio=True, sound=True, noise=True)
+    await page.click("#connect")
+    assert (await read(phone, "joined"))["noise"] == "white1"
+    permit = ""
+    status = "off,0,20,30,0"
+
+    async def exchange(command="", result=None):
+        nonlocal status, permit
+        for _ in range(3):
+            msg = await read(phone, "probe", timeout=5)
+            n, change = msg["nonce"], msg["noise"]
+            assert msg["permit"] == permit and msg["listen"] == "" and msg["sound"] == "idle,0"
+            verify(key, msg["signature"], "probe", session, n, permit, "", "idle,0", change)
+            assert change in ("", command)
+            if change == command and result:
+                status = result
+            permit = nonce()
+            report = "-35,400,10,0,0,0,-96"
+            await send(phone, "reply", nonce=n, permit=permit, mic="ok", source="", sound=report,
+                       noise=status, signature=owner.sign("reply", session, n, "", "ok", permit, "",
+                                                         "idle,0", report, change, status))
+            if change == command:
+                return n
+        raise AssertionError("Missing white noise command")
+
+    await exchange()
+    await page.click("#white-noise summary")
+    await expect(page.locator("#noise-state")).to_have_text("Off")
+    await page.locator("#noise-volume").fill("25")
+    await page.select_option("#noise-timer", "15")
+    await exchange()
+    await expect(page.locator("#noise-volume")).to_have_value("25")
+    await page.click("#noise-start")
+    await exchange("0,25,15", "on,1,25,15,15")
+    await expect(page.locator("#noise-state")).to_contain_text("15 min left")
+    await page.select_option("#noise-timer", "0")
+    await page.click("#noise-start")
+    await exchange("1,25,0", "on,2,25,0,0")
+    await expect(page.locator("#noise-state")).to_contain_text("No timer")
+    await page.click("#noise-stop")
+    last = await exchange("2,0,0", "off,3,25,0,0")
+    await expect(page.locator("#noise-state")).to_have_text("Off")
+    await send(phone, "stop", nonce=last, signature=owner.sign("close", "ended", session, last))
+    await expect(page.locator("#notice")).to_contain_text("Monitor stopped")
+    await phone.close()
+
+
 async def detection_check(page, start, owner, key):
     """Drive the subscriber with a synthetic monitor and real protocol messages."""
     await track_tones(page)
@@ -383,6 +432,7 @@ async def detection_check(page, start, owner, key):
                    signature=owner.sign("sound", session, last, str(index), report))
 
     await exchange("idle,0")
+    await expect(page.locator("#white-noise")).to_be_hidden()
     await expect(page.locator("#automatic")).to_be_visible()
     await enable_desktop(page)
     await page.click("#tuning summary")
@@ -754,7 +804,7 @@ async def exercise(tmp, browser, restart_relay):
         return await connect(URL, ssl=context, proxy=None,
                              additional_headers={"X-Standby-Origin": "https://other.invalid"}, **kwargs)
 
-    async def start(ticket, run=None, sequence=0, audio=False, sound=False, video=False):
+    async def start(ticket, run=None, sequence=0, audio=False, sound=False, video=False, noise=False):
         phone = await open_socket()
         challenge = await read(phone, "challenge")
         auth = (owner.monitor_auth(challenge, run, sequence, ticket) if run
@@ -763,6 +813,8 @@ async def exercise(tmp, browser, restart_relay):
             auth["audio"] = "ima1"
         if sound:
             auth["sound"] = "gate1"
+        if noise:
+            auth["noise"] = "white1"
         if video:
             auth.update(video="jpg1", multi="2", power="battery1", release="0.9", protocol="1")
         await send(phone, "auth", **auth)
@@ -959,6 +1011,7 @@ async def exercise(tmp, browser, restart_relay):
     await expect(page.locator("#connect")).to_be_visible()
     await playback_clock(page)
     await audio_check(page, start, owner, key)
+    await noise_check(page, start, owner, key)
     await detection_check(page, start, owner, key)
     await video_check(page, start, open_socket, owner, key)
     phone, session = await start("", nonce())
