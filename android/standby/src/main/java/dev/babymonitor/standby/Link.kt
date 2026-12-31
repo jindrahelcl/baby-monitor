@@ -160,6 +160,8 @@ internal class Link(
     var reconnects = 0
         private set
     val localKey get() = id.key
+    // Keep approval visible across a recreation of the listener activity.
+    val pairingListener = !isMonitor && ticket.isNotEmpty()
     var qr = ""
         private set
     var candidate = ""

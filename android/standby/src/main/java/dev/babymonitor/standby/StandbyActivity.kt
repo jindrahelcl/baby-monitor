@@ -42,7 +42,6 @@ class StandbyActivity : Activity() {
     private var sheet: LakeSheet? = null
     private var modal: AlertDialog? = null
     private var previous: Link? = null
-    private var pairing = false
     private var pairingStart = false
     private var lastQr = ""
     private var qrView: ImageView? = null
@@ -355,8 +354,7 @@ class StandbyActivity : Activity() {
     private fun listenerScreen(live: Link) {
         val audio = live.audio
         val watch = live.watch
-        if (pairing && live.connected) pairing = false
-        if (!live.connected && !live.terminal && live.reconnects == 0 && pairing) {
+        if (!live.connected && !live.terminal && live.reconnects == 0 && live.pairingListener) {
             screen.headline("Waiting for approval", "Compare this code on the bedroom phone.")
             code(live.localKey)
             screen.action("Cancel pairing", R.drawable.ic_x) { live.stop() }
@@ -367,9 +365,9 @@ class StandbyActivity : Activity() {
             watch.testRinging -> "Test alarm"
             failure != null -> failure.label
             live.terminal -> live.status
-            live.status == "Reply overdue" -> "Monitor reply overdue"
+            live.status == "Reply overdue" -> "The monitor stopped replying"
             live.connected && audio.available && audio.health !in liveStates -> micLabel(audio.health)
-            live.connected && audio.missing -> "No fresh audio"
+            live.connected && audio.missing -> "Audio stopped arriving"
             else -> ""
         }
         val mode = live.selectedMode
@@ -936,7 +934,6 @@ class StandbyActivity : Activity() {
                 // Permission dialogs can outlive a pending code.
                 if (scan == null && store.read() != config) return render()
                 val id = identity ?: localIdentity().also { identity = it }
-                pairing = config.role == SUB && scan != null
                 host.start(config, scan?.ticket.orEmpty(), id, microphone = microphone, camera = camera)
             }
             scan = null

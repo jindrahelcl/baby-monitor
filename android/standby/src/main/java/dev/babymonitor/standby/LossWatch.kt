@@ -9,9 +9,9 @@ internal data class AlarmOptions(val delay: Int = 15, val sound: Boolean = true,
 }
 
 internal enum class Failure(val label: String) {
-    CONNECTION("No fresh monitor reply"),
+    CONNECTION("The monitor stopped replying"),
     MICROPHONE("Microphone unavailable"),
-    AUDIO("No fresh audio"),
+    AUDIO("Audio stopped arriving"),
     UNCONFIRMED("Monitoring ended unexpectedly")
 }
 

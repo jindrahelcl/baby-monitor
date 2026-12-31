@@ -238,7 +238,7 @@ internal class Lakeside(private val c: Activity) {
         gravity = Gravity.CENTER_HORIZONTAL
         minimumHeight = c.dp(80)
         addView(head, -1, -2)
-        addView(detail, LinearLayout.LayoutParams(-1, -2).apply { topMargin = c.dp(6) })
+        addView(detail, LinearLayout.LayoutParams(-2, -2).apply { topMargin = c.dp(6) })
     }
     private val name = c.word("", 18, bold = true).apply {
         maxLines = 1
@@ -271,7 +271,15 @@ internal class Lakeside(private val c: Activity) {
         setPadding(c.dp(18), 0, c.dp(18), 0)
     }
     val media = FrameLayout(c)
-    private val scene = FrameLayout(c).apply {
+    private val scene = object : FrameLayout(c) {
+        override fun onMeasure(widthMeasureSpec: Int, heightMeasureSpec: Int) {
+            // ScrollView asks for a natural height before distributing extra space.
+            // A QR bitmap or the first video frame must never size the whole page.
+            val spec = if (MeasureSpec.getMode(heightMeasureSpec) == MeasureSpec.EXACTLY)
+                heightMeasureSpec else MeasureSpec.makeMeasureSpec(minimumHeight, MeasureSpec.EXACTLY)
+            super.onMeasure(widthMeasureSpec, spec)
+        }
+    }.apply {
         minimumHeight = c.dp(240)
         addView(art, -1, -1)
         addView(LinearLayout(c).apply {
