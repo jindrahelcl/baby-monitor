@@ -41,24 +41,44 @@ internal class Store(context: Context, name: String = "trusted") {
         get() = prefs.getString("subscriber", "")!!
         set(value) { prefs.edit().putString("subscriber", value).apply() }
 
-    // Keep the original pairing in place when upgrading a single-viewer monitor.
-    fun pinned(slot: Int): String = when (slot) {
-        0 -> trusted
-        1 -> prefs.getString("subscriber2", "")!!
-        else -> error("Invalid subscriber")
+    // The first two names must remain readable by earlier app versions.
+    private fun pinName(slot: Int): String {
+        require(slot >= 0)
+        return when (slot) {
+            0 -> "subscriber"
+            1 -> "subscriber2"
+            else -> "listener.$slot"
+        }
     }
 
+    fun pinned(slot: Int): String = prefs.getString(pinName(slot), "").orEmpty()
+
+    fun pins(): Map<Int, String> = buildMap {
+        for ((name, value) in prefs.all) {
+            val slot = when (name) {
+                "subscriber" -> 0
+                "subscriber2" -> 1
+                else -> name.removePrefix("listener.").toIntOrNull()?.takeIf { it >= 2 } ?: continue
+            }
+            if (value is String && value.isNotEmpty()) put(slot, value)
+        }
+    }
+
+    fun recognizes(key: String) = key.isNotEmpty() && key in pins().values
+    fun revoking() = prefs.all.keys.filter { it.startsWith("revoking") }
+        .mapNotNull { it.removePrefix("revoking").toIntOrNull() }
+
     fun pin(slot: Int, key: String) {
-        require(slot in 0..1)
-        if (pinned(slot) != key) prefs.edit().remove("name$slot").apply()
-        if (slot == 0) trusted = key else prefs.edit().putString("subscriber2", key).apply()
+        val edit = prefs.edit()
+        if (pinned(slot) != key) edit.remove("name$slot")
+        if (key.isEmpty()) edit.remove(pinName(slot)) else edit.putString(pinName(slot), key)
+        edit.apply()
     }
 
     // Revoke on the monitor immediately, including when the Pi is offline.
     // Retry only for the exact identity that occupied this slot.
     fun revoke(slot: Int, key: String) {
-        require(slot in 0..1)
-        prefs.edit().remove("name$slot").remove(if (slot == 0) "subscriber" else "subscriber2")
+        prefs.edit().remove("name$slot").remove(pinName(slot))
             .putString("revoking$slot", key).apply()
     }
 

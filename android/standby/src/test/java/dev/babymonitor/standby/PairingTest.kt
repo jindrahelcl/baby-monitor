@@ -264,6 +264,96 @@ class PairingTest {
         assertFalse(store.pendingRevocation(0, phone().key))
     }
 
+    @Test fun moreThanTwoPairingsShareTwoChannelsAcrossBothPaths() = withServer { relay, ticket ->
+        val app = RuntimeEnvironment.getApplication()
+        val monitor = phone()
+        val store = Store(app, "many")
+        val config = Scan.parse("BM1|monitor|monitor.example.com|" + ticket, monitor.key).config
+        val people = List(3) { phone() }
+        val clients = List(3) { Store(app, "many-$it") }
+        val results = Array(3) { "" }
+        val enrolling = Link(config, ticket, monitor, store, {}, {}, relay, pairingSession = true)
+        enrolling.start()
+        val paired = people.mapIndexed { i, id ->
+            if (i > 0) enrolling.invite()
+            until { enrolling.qr.isNotEmpty() }
+            val scan = Scan.parse(enrolling.qr, id.key)
+            val listener = Link(scan.config, scan.ticket, id, clients[i], {}, { results[i] = it }, relay)
+            listener.start()
+            until { enrolling.candidate == id.key }
+            assertNull(clients[i].read())
+            assertFalse(enrolling.needsRoom)
+            enrolling.approve()
+            until { clients[i].read() != null }
+            assertEquals(id.key, store.pinned(i))
+            listener
+        }
+        assertTrue(paired[0].connected && paired[1].connected)
+        assertFalse(paired[2].connected)
+        assertTrue(results[2].startsWith("Paired. Two listeners"))
+        assertEquals(3, enrolling.subscribers.size)
+        store.rename(2, people[2].key, "Kitchen")
+        enrolling.stop()
+        until { paired.none { it.connected } }
+
+        val room = TestRoom(monitor, store)
+        val mic = object : Input {
+            override var forwarding = false
+            override fun health() = "ok"
+            override fun start(frame: (ShortArray, Long) -> Unit) = error("No real microphone")
+            override fun close() {}
+        }
+        val heard = IntArray(3)
+        val owner = Link(config, "", monitor, store, {}, {}, relay, input = mic, wifi = room)
+        owner.start()
+        until { owner.ready }
+        assertEquals(people.map { it.key }, owner.subscribers.map { it.key })
+        assertEquals("Kitchen", store.name(2, people[2].key))
+        fun join(i: Int, local: Boolean = false): Link {
+            results[i] = ""
+            val output = object : Output {
+                override fun play(samples: ShortArray): Boolean { heard[i]++; return true }
+                override fun close() {}
+            }
+            return Link(clients[i].read()!!, "", people[i], clients[i], {}, { results[i] = it }, relay,
+                output = output, wifi = if (local) room.listener(people[i]) else null).also { it.start() }
+        }
+        // The relay assigns channel zero even though the direct listener
+        // already has the first audio pipeline on the monitor.
+        val third = join(2, true)
+        until { third.connected }
+        val first = join(0)
+        until { first.connected }
+        assertTrue(first.armAlarm() && third.armAlarm())
+        first.select(SoundMode.LIVE)
+        until { mic.forwarding }
+        owner.capture(tone(), SystemClock.elapsedRealtime())
+        until { heard[0] == 1 }
+        assertEquals(0, heard[2])
+        for (local in listOf(false, true)) {
+            val extra = join(1, local)
+            until { results[1].isNotEmpty() }
+            assertTrue(results[1].startsWith("Two listeners"))
+            assertFalse(extra.connected)
+            assertTrue(third.connected && first.connected && mic.forwarding)
+        }
+        first.stop()
+        until { !mic.forwarding && owner.subscribers.count { it.connected } == 1 }
+        val next = join(1)
+        until { next.connected }
+        assertTrue(next.armAlarm())
+        owner.revoke(0)
+        assertTrue(next.connected && third.connected)
+        owner.revoke(2)
+        until { clients[2].read() == null && !third.connected }
+        assertTrue(next.connected)
+        assertFalse(third.watch.armed)
+        assertEquals(people[1].key, owner.subscribers.single().key)
+        owner.stop()
+        until { !next.connected }
+        assertFalse(next.watch.armed)
+    }
+
     @Test fun standalonePairing() = withServer { loopback, ticket ->
         val first = phone()
         val second = phone()

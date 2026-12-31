@@ -59,7 +59,7 @@ internal class TestRoom(private val owner: Identity, private val store: Store) :
                 val accepted = FutureTask {
                     val socket = serverSocket.accept()
                     try {
-                        DirectTls.accept(socket, tls) { it == store.pinned(0) || it == store.pinned(1) }
+                        DirectTls.accept(socket, tls, store::recognizes)
                     } catch (e: Exception) {
                         socket.close()
                         throw e

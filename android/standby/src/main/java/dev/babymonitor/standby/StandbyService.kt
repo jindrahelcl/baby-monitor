@@ -102,8 +102,9 @@ class StandbyService : Service() {
     internal fun start(config: Config, ticket: String, id: Identity, transport: WebSocket.Factory = client,
                        microphone: Boolean = false, alarmOutput: AlarmOutput? = null,
                        until: Long = SystemClock.elapsedRealtime() + if (config.role == MONITOR) 300_000L else 120_000L,
-                       camera: Boolean = false) {
+                       camera: Boolean = false, pairing: Boolean = false) {
         require(!microphone || config.role == MONITOR)
+        require(!pairing || config.role == MONITOR && !microphone)
         require(!camera || microphone)
         if (link != null || starting) return
         discardRetry()
@@ -118,6 +119,7 @@ class StandbyService : Service() {
         screenOffProofs = 0
         pending = Link(config, ticket, id, store, ::publish, ::finish, transport,
             listenerDefaults = config.role == SUB,
+            pairingSession = pairing,
             wifi = if (ticket.isEmpty() && store.read() == config && transport === client)
                 WifiPath.create(this, config, id, store) else null,
             proof = { if (!power.isInteractive) screenOffProofs++ },
@@ -126,7 +128,7 @@ class StandbyService : Service() {
             supply = if (microphone) BatteryReader(this)::snapshot else null,
             unusedSetup = { scan ->
                 retry = Retry(scan.config, microphone, camera, until) {
-                    start(scan.config, scan.ticket, id, transport, microphone, until = until, camera = camera)
+                    start(scan.config, scan.ticket, id, transport, microphone, until = until, camera = camera, pairing = pairing)
                 }
             })
         try {
@@ -337,6 +339,7 @@ class StandbyService : Service() {
                 link?.camera != null -> "Baby Monitor · Microphone and video"
                 link?.audio?.input != null -> "Baby Monitor · Microphone"
                 link?.config?.role == SUB -> "Baby Monitor · Listener"
+                link?.pairingSession == true -> "Baby Monitor · Pair a listener"
                 else -> "Baby Monitor · Connection test"
             })
             .setContentText(status)

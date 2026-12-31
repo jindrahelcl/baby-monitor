@@ -8,15 +8,16 @@ internal data class SubscriberInfo(
     val summary: String
 )
 
-/** Each slot has a distinct approved identity, replay window and media grants. */
+/** One of two active media pipelines. The relay can pick a different channel
+ * when another listener is using direct Wi-Fi. Neither number is a pairing ID. */
 internal class MonitorPeer(val slot: Int, val audio: LiveAudio) {
+    var relaySlot = slot
     var direct: DirectChannel? = null
     var localSession = ""
     var key = ""
     var release = ""
     var joined = false
     var answered = ""
-    val recent = java.util.ArrayDeque<String>()
     val camera = VideoSender()
     var video = false
     var power = false

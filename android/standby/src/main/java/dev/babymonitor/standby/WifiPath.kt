@@ -166,7 +166,7 @@ internal class WifiPath private constructor(
         main.postDelayed(timeout, 5000)
         thread(isDaemon = true, name = "Room approval") {
             try {
-                val channel = DirectTls.accept(peer, server) { it == store.pinned(0) || it == store.pinned(1) }
+                val channel = DirectTls.accept(peer, server, store::recognizes)
                 main.post { if (token == generation) accept(channel) else channel.close() }
             } catch (_: Exception) {
                 runCatching { peer.close() }

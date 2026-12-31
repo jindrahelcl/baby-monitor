@@ -180,7 +180,8 @@ class StandbyActivity : Activity() {
         if (!invitation) screen.picture(pane)
         val message = note.ifEmpty { if (scan == null) service?.result.orEmpty() else "" }
         when {
-            service?.starting == true -> screen.headline(if (monitor) "Starting…" else "Connecting…", "")
+            service?.starting == true -> screen.headline(if (pairingStart && monitor) "Pair a listener"
+                else if (monitor) "Starting…" else "Connecting…", "")
             checking -> screen.headline("Checking for updates", "Connecting to your Pi…")
             config == null -> {
                 screen.headline("Connect this phone", "Scan the setup code on your Pi or the invitation on the bedroom phone.")
@@ -219,7 +220,7 @@ class StandbyActivity : Activity() {
             screen.note("Continue only if this is your server and the code came from a trusted screen.")
             screen.note(message, true)
             screen.note(if (monitor) "Setup keeps the microphone and camera off."
-                else "After approval, the connection alarm and Listen on sound turn on.")
+                else "If two listeners are already connected, you can connect later.")
             screen.action(if (monitor) "Set up monitor" else "Request pairing", R.drawable.ic_radio) {
                 pairingStart = monitor
                 begin(config, false)
@@ -273,8 +274,8 @@ class StandbyActivity : Activity() {
         else screen.footer("Camera stays off", R.drawable.ic_lock_keyhole)
     }
 
-    private fun canPair(live: Link) = live.ready && live.subscribers.all { it.approved } &&
-        live.subscribers.size < (if (live.multi) 2 else 1) && live.qr.isEmpty() && live.candidate.isEmpty()
+    private fun canPair(live: Link) = live.pairingProblem.isEmpty() && !live.preparingInvitation &&
+        live.qr.isEmpty() && live.candidate.isEmpty()
 
     private fun monitorScreen(live: Link) {
         val input = live.audio.input
@@ -282,7 +283,10 @@ class StandbyActivity : Activity() {
             screen.picture(invitation(live.qr), qr = true)
             screen.headline("Pair a listener", "Scan this code on the other phone.")
             screen.note("One use. Expires in two minutes. Keep this screen private.")
-            screen.action("Cancel invitation", R.drawable.ic_x) { live.cancelInvite(); render() }
+            screen.action("Cancel invitation", R.drawable.ic_x) {
+                if (live.pairingSession) live.stop() else live.cancelInvite()
+                render()
+            }
             screen.footer(if (input == null) "Microphone and camera off" else live.audioStatus)
             return
         }
@@ -291,15 +295,39 @@ class StandbyActivity : Activity() {
             screen.picture(null)
             screen.headline("Compare the codes", "Approve only if all four groups match on both screens.")
             code(key)
-            screen.action("Codes match · Approve", R.drawable.ic_check) {
+            if (live.needsRoom) {
+                screen.note("Disconnect one listener to finish pairing this older device.", true)
+            } else if (live.full) {
+                screen.note("Two listeners are connected. This one can connect later.")
+            }
+            if (!live.needsRoom) screen.action("Codes match · Approve", R.drawable.ic_check) {
                 if (link === live && live.candidate == key) live.approve()
             }
             screen.footer("Reject") { if (live.candidate == key) live.cancelInvite(); render() }
             return
         }
-        if (pairingStart && live.ready) {
-            pairingStart = false
-            if (canPair(live)) live.invite()
+        if (live.pairingSession) {
+            val paired = live.pairingNote.startsWith("Listener paired")
+            val problem = live.pairingProblem
+            val info = when {
+                !live.ready -> if (live.reconnects > 0) "Waiting for the Pi. Check the connection." else "Connecting to the Pi…"
+                live.preparingInvitation -> if (live.requesting) "Getting a QR code…" else "Saving the pairing…"
+                problem.isNotEmpty() -> problem
+                paired && live.full -> "Two listeners are connected. The new one can connect later."
+                paired -> "Tap Done, then start monitoring."
+                else -> live.pairingNote.ifEmpty { "Request a new QR code to try again." }
+            }
+            screen.headline(if (paired) "Listener paired" else "Pair a listener", info, live.ready && problem.isNotEmpty())
+            if (live.subscribers.isNotEmpty()) screen.options.row(R.drawable.ic_users,
+                "Paired listeners", live.subscribers.size.toString()) { listeners(live) }
+            if (!paired && canPair(live)) {
+                screen.action("Show QR code", R.drawable.ic_qr_code) { live.invite() }
+                screen.footer("Done") { live.stop() }
+            } else {
+                screen.action(if (live.preparingInvitation) "Cancel" else "Done") { live.stop() }
+                screen.footer("Microphone and camera off")
+            }
+            return
         }
         val devices = live.subscribers
         val count = devices.count { it.connected && it.approved }
@@ -335,6 +363,8 @@ class StandbyActivity : Activity() {
             screen.options.row(R.drawable.ic_users, "Listeners", "$count connected") { listeners(live) }
         }
         if (devices.any { !it.approved }) screen.note("Unrecognized listener. Check paired devices.", true)
+        if (live.requesting) screen.note("Getting a QR code…")
+        else if (live.pairingNote.isNotEmpty()) screen.note(live.pairingNote)
         if (!live.ready && !live.hasDirect && live.routeLabel.isEmpty()) screen.note(live.status, true)
         if (live.status == "Reply overdue") screen.note("Listener reply overdue", true)
         if (live.connected && input != null && !live.audio.available && !live.multi && !live.hasDirect)
@@ -469,8 +499,8 @@ class StandbyActivity : Activity() {
             if (config.role == MONITOR) {
                 option(R.drawable.ic_users, "Paired listeners", live.subscribers.size.toString()) { listeners(live) }
                 if (canPair(live)) option(R.drawable.ic_qr_code, "Pair a listener") {
-                    if (link === live && canPair(live)) live.invite()
-                }
+                    if (link === live) live.invite()
+                } else if (live.pairingProblem.isNotEmpty()) note(live.pairingProblem)
                 if (live.audio.input != null) note(live.audio.options.label())
             } else {
                 if (live.connected && live.audio.available) {
@@ -501,6 +531,9 @@ class StandbyActivity : Activity() {
 
     private fun listeners(live: Link) = sheet("Paired listeners") {
         if (link !== live) return@sheet
+        if (canPair(live)) option(R.drawable.ic_qr_code, "Pair a listener") {
+            if (link === live) live.invite()
+        } else if (live.pairingProblem.isNotEmpty()) note(live.pairingProblem)
         for (device in live.subscribers) {
             val alias = if (device.approved) store.name(device.slot, device.key) else ""
             val label = alias.ifEmpty { "Listener ${device.slot + 1}" }
@@ -508,9 +541,6 @@ class StandbyActivity : Activity() {
             note(if (device.approved) device.summary else "Unexpected device. Revoke before pairing.", !device.approved)
             items.line()
         }
-        if (canPair(live)) option(R.drawable.ic_qr_code, "Pair a listener") {
-            if (link === live && canPair(live)) live.invite()
-        } else if (!live.ready) note("Connect the monitor to the Pi to pair a new listener.")
     }
 
     private fun confirmEnd(live: Link) {
@@ -934,7 +964,8 @@ class StandbyActivity : Activity() {
                 // Permission dialogs can outlive a pending code.
                 if (scan == null && store.read() != config) return render()
                 val id = identity ?: localIdentity().also { identity = it }
-                host.start(config, scan?.ticket.orEmpty(), id, microphone = microphone, camera = camera)
+                host.start(config, scan?.ticket.orEmpty(), id, microphone = microphone, camera = camera,
+                    pairing = pairingStart && config.role == MONITOR && !microphone)
             }
             scan = null
             allowVideo = false

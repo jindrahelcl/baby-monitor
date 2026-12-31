@@ -48,7 +48,7 @@ invite:
 enroll: host
 	runuser -u baby-monitor -- $(venv)/bin/python -B $(venv)/identity.py "$(HOST)"
 
-# Reinstalling the monitor invalidates both pairings. Use the checked-out
+# Reinstalling the monitor invalidates all pairings. Use the checked-out
 # helper even when the installed relay predates this command.
 reset-pairing: export HOST ?= $(installed_host)
 reset-pairing: host

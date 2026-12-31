@@ -182,6 +182,12 @@ The bedroom phone has one primary Start action. The video switch applies only to
 - Check on phones before relying on the changes. Update in place, verify pairing, compare automatic and continuous listening, interrupt a press, test the connection alarm while locked and confirm that the next monitoring session starts with the camera off.
 
 
+### v0.9.3 · More saved listeners
+
+The monitor and Pi keep a stable number for each saved listener. Two audio and video channels serve whichever devices are connected. Both direct Wi-Fi and Pi connections count toward this limit. A new listener can verify and save a one-time approval while both channels are occupied. Existing devices keep their numbers, names and permissions.
+
+On phones, start with the two existing pairings. Add a third listener, then disconnect one and connect the new one. Check that the other device stays connected. Try again with one direct Wi-Fi listener and one using the Pi.
+
 ## Implementation references
 
 - Android [foreground services](https://developer.android.com/develop/background-work/services/fgs/service-types), [microphone sharing](https://developer.android.com/media/platform/sharing-audio-input) and [power management](https://developer.android.com/training/monitoring-device-state/doze-standby)

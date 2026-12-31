@@ -185,6 +185,81 @@ class StandbyServiceTest {
         else -> emptyList()
     }
 
+    @Test fun pairListenerShowsACodeWithTwoExistingDevicesAndExplainsOldPiLimit() {
+        val controller = Robolectric.buildService(StandbyService::class.java).create()
+        val service = controller.get()
+        val app = shadowOf(service.application)
+        val second = phone()
+        val store = Store(service)
+        store.save(config)
+        store.pin(0, subscriber.key)
+        store.pin(1, second.key)
+        store.rename(1, second.key, "Laptop")
+        app.setComponentNameAndServiceForBindService(ComponentName(service, StandbyService::class.java),
+            service.onBind(Intent()))
+        service.start(config, "", owner, transport, pairing = true)
+        service.onStartCommand(app.nextStartedService, 0, 1)
+        Robolectric.buildActivity(StandbyActivity::class.java).setup().use { activity ->
+            val main = shadowOf(Looper.getMainLooper())
+            main.idle()
+            val root = activity.get().window.decorView
+            fun ready(socket: Socket, expanded: Boolean) {
+                socket.receive("challenge", "nonce" to nonce(), "release" to "0.9")
+                socket.receive("ready", "session" to nonce(), "key" to subscriber.key,
+                    "multi" to "2", "key2" to second.key, "roster" to if (expanded) "1" else "")
+            }
+            val old = sockets.single()
+            ready(old, false)
+            assertTrue(root.labels().any { it.text.startsWith("Update the Pi") })
+            assertFalse(root.labels().any { it.text == "Connection test" })
+            assertEquals(1, old.sent.size)
+            service.link!!.stop()
+            service.start(config, "", owner, transport, pairing = true)
+            // Binding the activity can also enqueue a service intent.
+            val start = generateSequence { app.nextStartedService }.first { it.action == StandbyService.START }
+            service.onStartCommand(start, 0, 2)
+            main.idle()
+            assertEquals(2, sockets.size)
+            val next = sockets.last()
+            ready(next, true)
+            assertEquals("invite", next.sent.last().getString("type"))
+            assertNull(service.link!!.audio.input)
+            assertNull(service.link!!.camera)
+            next.receive("invite", "ticket" to nonce())
+            assertNotNull(root.findViewWithContentDescription("Private listener invitation"))
+            next.receive("expired")
+            root.findViewWithContentDescription("Settings")!!.performClick()
+            val panel = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+            val row = panel.window!!.decorView.labels().single { it.text == "Pair a listener" }
+            (row.parent as View).performClick()
+            assertEquals(2, next.sent.count { it.getString("type") == "invite" })
+            next.receive("invite", "ticket" to nonce())
+            assertNotNull(root.findViewWithContentDescription("Private listener invitation"))
+            assertEquals("Laptop", store.name(1, second.key))
+            assertEquals(subscriber.key, store.pinned(0))
+            service.link!!.stop()
+        }
+        controller.destroy()
+    }
+
+    @Test fun savingWithoutAConnectionRequiresApprovalForThisInvitationAndListener() {
+        val store = Store(org.robolectric.RuntimeEnvironment.getApplication(), "approval")
+        val guest = config.copy(role = SUB)
+        val ticket = nonce()
+        for ((key, code) in listOf(subscriber.key to nonce(), phone().key to ticket)) {
+            var finished = false
+            val link = Link(guest, ticket, subscriber, store, {}, { finished = true }, transport)
+            link.start()
+            val socket = sockets.last()
+            socket.receive("challenge", "nonce" to nonce())
+            socket.receive("waiting")
+            socket.receive("paired", "signature" to owner.sign("paired", key, code))
+            assertTrue(finished)
+            assertNull(store.read())
+            assertFalse(link.connected || link.watch.armed)
+        }
+    }
+
     @Test fun failedLookupTriesOnlyTheSameNameOnTheCurrentNetwork() {
         val lookups = mutableListOf<String>()
         val address = InetAddress.getLoopbackAddress()

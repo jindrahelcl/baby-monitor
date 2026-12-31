@@ -2,9 +2,9 @@
 
 A personal Android baby monitor with a browser subscriber and self-hosted Raspberry Pi backend. See the [development plan](docs/development-plan.md) for milestones and privacy requirements.
 
-## Lakeside · Android v0.9.2
+## Lakeside · Android v0.9.3
 
-The Pi registers one Android phone as the bedroom monitor. Up to two approved devices can connect at once. Each listener controls its own sound, video and connection alarm. They share sound detection settings.
+The Pi registers one Android phone as the bedroom monitor. You can save as many listeners as you need. **Two can connect at once**, including direct Wi-Fi and Pi connections combined. Each listener controls its own sound, video and connection alarm. They share sound detection settings.
 
 1. On the bedroom phone, tap **Start monitoring**. The microphone stays on when you lock the screen. To allow video, turn on **Allow video on request** before starting. The camera opens only when a paired listener requests video. Every new start defaults to audio only.
 2. On the listening phone, tap **Connect**. After the first verified reply, **Listen on sound** and the **connection alarm** turn on. A quiet room shows **Waiting for sound**. Check the alarm delay and any warnings.
@@ -24,7 +24,7 @@ Any sustained sound can trigger the detector. It cannot identify crying. **This 
 
 ### Direct Wi-Fi between paired Android phones
 
-Install v0.9.2 **over** the installed app. You can update one phone at a time. Both phones need at least v0.9.1 for direct Wi-Fi. Keep the existing pairing. A v0.9 Pi and browser can stay as they are. Allow local network access if Android asks. Tap **Start monitoring** on one phone and **Connect** on the other.
+Install v0.9.3 **over** the installed app. You can update one phone at a time. Both phones need at least v0.9.1 for direct Wi-Fi. Keep the existing pairing. Allow local network access if Android asks. Tap **Start monitoring** on one phone and **Connect** on the other.
 
 - **Direct Wi-Fi** means this listener exchanges sound, video and status with the monitor over the local network. Once paired, the phones can start and reconnect with the Pi and internet offline. The monitor still tries to reach the Pi so a browser or another remote listener can join.
 - **Via Pi** means the app used the usual connection. This is expected on separate networks, with an older app, or when Wi-Fi blocks communication between devices. The app checks Wi-Fi on a new connection and during retries. A working Pi session stays on the Pi until the next connection.
@@ -34,13 +34,13 @@ For a short offline check, turn off both phones’ mobile data and use Wi-Fi wit
 
 ### Update an existing installation
 
-The Lakeside update alone needs no Pi or browser changes. For a full server upgrade, stop monitoring and run the following command from the Pi checkout as the regular login user. The update reuses the site name from the installed nginx configuration and installs the current site template. See [deployment instructions](deploy/README.md) for a customized site.
+To pair a third device, update the Pi and the bedroom phone. Stop monitoring first. For an existing v0.9 installation, run this from the Pi checkout. The command keeps your nginx configuration and pairings.
 
 ```sh
-git pull --ff-only && sudo make update
+git pull && sudo make server web
 ```
 
-Install the latest APK over the existing app on each phone and refresh the browser. The Pi adds a second subscriber slot if needed. Existing pairings stay in place.
+Install v0.9.3 over the existing monitor app and refresh any browser listeners. An older listener can still connect. Update a new listener to v0.9.3 if you want to pair it while two others are connected. See the [deployment instructions](deploy/README.md) for older installations.
 
 For just the browser redesign on a working v0.9 installation, run `git pull && sudo make web` in the Pi checkout. Reload the browser between sessions. The Android app, Pi service and pairings stay as they are.
 
@@ -107,13 +107,12 @@ Upgrading from Monitor Standby v0.2? The new app installs separately. Follow the
 1. Follow the [Pi installation guide](deploy/README.md) to start the service and configure HTTPS. For first enrollment, tap **Scan QR code** on the monitor and scan the setup code in the Pi terminal. Check the hostname and tap **Set up monitor**.
 2. Allow notifications. The monitor shows a two-minute QR code with the microphone and camera off. For an already enrolled phone, use **Settings → Pair a listener**.
 3. On a laptop, open the dedicated HTTPS site in a regular browser profile. Choose **Paste invitation from Pi** to copy the command, run it over SSH and paste the private result into the browser. Or choose **Scan QR code** and hold up the phone. For an Android subscriber, scan the QR with the app and tap **Request pairing**.
-4. Compare all four fingerprint groups. Tap **Codes match · Approve** on the monitor only if they match. Check the subscriber status on the monitor and look for **Connected** in the browser.
-5. Lock the phone for five minutes. Leave the browser visible. Check that the last reply stays fresh. Unlock the phone and open **Connection details** to check **Verified while screen off** and **Reconnect attempts**. A successful uninterrupted run has a growing count of verified exchanges and zero retries.
-6. Tap **End test** and confirm. The browser should disconnect. Tap **Start monitoring** on the phone and **Connect** in the same browser profile. Reconnecting needs no new invitation.
+4. Compare all four code groups. Tap **Codes match · Approve** on the monitor only if they match. If two listeners are already connected, a new listener can save its pairing and connect later. Both current listeners stay connected.
+5. If you paired from the idle screen, tap **Done**, then **Start monitoring**. On the listening phone or browser, tap **Connect**. If the monitor was already running, it keeps running.
 
 While active, the app holds a partial wake lock and shows a silent notification with a Stop action. Stopping, a process kill or a reboot requires a new local start and a manual connection. See the [audio test](#quick-test-with-one-install) to try the microphone after pairing.
 
-Choose **Settings → Pair a listener** to add a second device. To remove a subscriber, tap **Listeners** on the running monitor, choose the device, check the number and fingerprint, then confirm **Revoke**. The other pairing stays active. Clearing browser data or choosing **Manage monitor** → **Forget this browser** removes the local pairing and preferences. Revoke the device on the monitor to free its slot. Keep invitations, fingerprints and hostnames private.
+Choose **Settings → Pair a listener** for each additional device. When two listeners are connected, tap **Disconnect** on one before connecting another. To remove access permanently, tap **Listeners** on the running monitor, choose the device, check the number and fingerprint, then confirm **Revoke**. Other pairings stay active. Clearing browser data or choosing **Manage monitor** → **Forget this browser** removes the local pairing and preferences. You can also remove the old pairing on the monitor. Keep invitations, fingerprints and hostnames private.
 
 ## M0 · Monitor Check
 
