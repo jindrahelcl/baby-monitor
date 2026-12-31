@@ -36,7 +36,7 @@ sudo make update APK="$HOME/BabyMonitor-0.9-Android.zip"
 
 This example stages v0.9. Substitute the next release filename when available. Run `sudo make android-update APK="$HOME/BabyMonitor-0.9-Android.zip"` to replace only the update without restarting the relay. Without the APK argument, a normal update leaves the staged file alone. The Pi keeps one file at `/var/lib/baby-monitor/update.apk` outside the web root.
 
-On a disconnected paired phone, tap **Check for updates**. This downloads the package over HTTPS from the saved server. If it is newer and matches the installed app, tap **Install**. Android may ask you to allow installation from Baby Monitor. Return to the app and tap **Install** again. The existing app and its pairings stay in place.
+On a disconnected paired phone, tap **Settings → Check for updates**. This downloads the package over HTTPS from the saved server. If it is newer and matches the installed app, tap **Install**. Android may ask you to allow installation from Baby Monitor. Return to the app and tap **Install** again. The existing app and its pairings stay in place.
 
 ## Install or update the browser subscriber
 
@@ -90,7 +90,7 @@ Run this in a private terminal on the Pi, using the same HOST value. Make the te
 sudo -u baby-monitor /opt/baby-monitor/venv/bin/python -B /opt/baby-monitor/venv/identity.py "$HOST"
 ```
 
-Scan the setup code in the Android standby app and check the displayed host before starting. The ticket is valid for five minutes. Running the command again before enrollment invalidates the previous ticket. Once a monitor is enrolled, this command refuses to replace it.
+Scan the setup code in Baby Monitor and check the displayed host before tapping **Set up monitor**. The ticket is valid for five minutes. Running the command again before enrollment invalidates the previous ticket. Once a monitor is enrolled, this command refuses to replace it.
 
 ## After uninstalling the monitor app
 
@@ -102,7 +102,7 @@ sudo make reset-pairing
 
 This stops the relay, clears the monitor enrollment and every subscriber in place, prints a fresh setup QR code and starts the relay again. It creates no backup. The command reads the hostname from the dedicated nginx site. For a custom site, supply `HOST=monitor.example.com`.
 
-Scan the QR code on the phone and tap **Start monitor**. In the browser select **Manage monitor** → **Forget this browser** and pair again. Normal app updates keep the pairing.
+Scan the QR code on the phone and tap **Set up monitor**. In the browser select **Manage monitor** → **Forget this browser** and pair again. Normal app updates keep the pairing.
 
 ## Switch from Monitor Standby v0.2
 
@@ -114,13 +114,13 @@ sudo make server web switch-monitor HOST=monitor.example.com
 
 This updates the relay and browser, stops the relay, moves the existing private state directory to `/var/lib/baby-monitor.previous`, starts with fresh state and displays the setup QR. An existing backup blocks a second switch. If the code expires before enrollment, run `sudo make enroll HOST=monitor.example.com`.
 
-Scan the terminal QR in **Baby Monitor** and start standby. Pair the browser again. A separate browser profile keeps the old browser pairing available for rollback. To reuse the same profile, select **Forget this browser** first. This deletes the previous local key.
+Scan the terminal QR in **Baby Monitor** and tap **Set up monitor**. Pair the browser again. A separate browser profile keeps the old browser pairing available for rollback. To reuse the same profile, select **Forget this browser** first. This deletes the previous local key.
 
 To undo the switch, run `sudo make restore-monitor`. It saves the new state in `/var/lib/baby-monitor.replaced` and restores the previous state. Use the old app and its original browser profile. A forgotten browser needs revocation and pairing again.
 
 ## Pair a browser without a webcam
 
-Open the site in the browser. Tap **Pair a subscriber** on the active monitor. While the QR code is visible, run `sudo make invite` from the checkout or run this command once in a private Pi terminal.
+Open the site in the browser. If the invitation is not already open, tap **Settings → Pair a listener** on the monitor. While the QR code is visible, run `sudo make invite` from the checkout or run this command once in a private Pi terminal.
 
 ```sh
 sudo -u baby-monitor timeout 2 head -n1 /var/lib/baby-monitor/invitation

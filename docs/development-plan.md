@@ -6,7 +6,7 @@ Use an Android phone in the bedroom. Listen or watch from an Android phone and, 
 
 ## What a session looks like
 
-1. **Start in the bedroom.** Open the Android app, select Monitor and tap Start. Prompt the user to enable Do Not Disturb (DND) and check exceptions such as alarms and calls. The monitor app itself makes no sound or vibration.
+1. **Start in the bedroom.** On the enrolled phone, choose whether to allow video and tap **Start monitoring**. Prompt the user to enable Do Not Disturb (DND) and check exceptions such as alarms and calls. The monitor app itself makes no sound or vibration.
 2. **Lock the screen.** Keep detecting sound while locked, unplugged or reconnecting. Show a persistent status notification and offer a black, minimal display when unlocked. Show connected devices and which streams each is receiving.
 3. **Join from a trusted device.** Each subscriber chooses listening, video and alerts independently. Rejoining an active session requires no further action in the bedroom.
 4. **Stop in the bedroom.** Close all streams, release the microphone and camera, discard buffered audio and invalidate the session. A deliberate stop should appear as such to connected subscribers. If they cannot confirm a stop, treat the loss as unexpected.
@@ -85,6 +85,7 @@ The order and timing values are proposals. Update status and record Android vers
 | M5 | Automated checks in v0.8 · Physical trial pending | Run overnight on the actual devices. Check lock, unplugging, incoming calls, automatic DND, Pi restart, relay fallback, network loss and phone reboot. Record missed alerts and recovery times. |
 | M6 | Everyday controls in v0.9 · Field trial completed | Restore preferences without starting media, identify and revoke subscribers, check mixed versions, inspect connection details and install a private update on Android. |
 | M7 | Direct Wi-Fi in Android v0.9.1 · Device test pending | Start an already paired monitor and listener offline. Verify audio, video, the connection loss alarm, a simultaneous browser listener and fallback to the Pi. |
+| M10 | Lakeside Android UI in v0.9.2 · Moved ahead of M8 and M9 · Device test pending | Use one local start, a per-session video choice, automatic sound and connection alarm on Connect, and a temporary live check. |
 
 **Planned audio quality control.** Add a sample rate selector under **Sound settings**. Let the subscriber switch remotely between 8 kHz for lower bandwidth, 16 kHz by default and 24 kHz for higher fidelity without restarting the monitor. Verify each rate on Android, the Pi relay and the browser, and measure bandwidth during live listening.
 
@@ -105,7 +106,7 @@ The order and timing values are proposals. Update status and record Android vers
 ## M2 audio prototype
 
 - **Start monitor** starts capture in a foreground service while the app is visible. The service keeps capture running locally through screen lock and transport changes. **Start standby** does not open the microphone. The control protocol has no command to open it.
-- Both subscribers start with playback off. After **Listen**, the monitor must verify a new signed request carrying its latest one-use challenge. It must arrive within five seconds. The monitor renews permission on each verified exchange, normally every two seconds. Stop listening cuts local playback immediately and clears the request on the next exchange. Missing renewals stop transmission even on an open socket.
+- In the original manual flow both subscribers started with playback off. See M10 for Android defaults. After **Listen**, the monitor must verify a new signed request carrying its latest one-use challenge. It must arrive within five seconds. The monitor renews permission on each verified exchange, normally every two seconds. Stop listening cuts local playback immediately and clears the request on the next exchange. Missing renewals stop transmission even on an open socket.
 - The monitor reports recent microphone progress, system mute and client silencing where Android exposes them. The subscriber separately checks incoming audio freshness. Neither a stream of zero samples nor a moving meter proves the room is audible. Test with a real sound.
 - The Pi forwards encrypted 40 ms blocks on the existing secure WebSocket. The prototype uses mono 16 kHz IMA ADPCM, 25 packets of 348 bytes per second, about 31 MB per hour per leg before transport and control overhead. No recording is implemented. An outage can interrupt playback and late frames are discarded.
 - Browser playback starts with 100 ms of buffering. The queue grows as needed up to 1.5 seconds including the next block. After 20 seconds without a comparable delay the extra reserve shrinks by 10 ms per second. Playback can slow by up to 3% or speed up by up to 4.5%. Both receivers skip packets that arrive more than 1.5 seconds late. Long outages can still cause gaps. Run `node server/tests/playback.mjs` to simulate bursts, stalls, clock drift and recovery.
@@ -170,6 +171,16 @@ Keep a private note of the Android versions, alarm delay, interruption, expected
 - The paired monitor signs the fingerprint of its local TLS certificate. The subscriber checks the signature and pins that certificate for the handshake before sending its identity. Inside TLS the monitor challenges the subscriber and checks the saved approval. Probes, media grants and signed closure messages keep their existing checks. Discovery alone grants no access.
 - Each viewer uses one route at a time. Both routes require a fresh proof of the same locally started session before resuming. Channel sequence numbers are checked separately on each path. Losing the Pi leaves a working direct connection in place. The browser continues to use the Pi.
 - The [phone checks](../README.md#direct-wi-fi-between-paired-android-phones) cover Wi-Fi discovery and permissions. Automated tests use loopback TLS and synthetic audio and video. Real network isolation, lock-screen behavior and switching to mobile data still need physical testing.
+
+## M10 · Lakeside on Android
+
+The bedroom phone has one primary Start action. The video switch applies only to the next start. **Settings → Test connection** and initial enrollment leave both sensors off. The listener has a sound picker and a separate connection alarm. The Pi, web client and wire formats are unchanged.
+
+- The listener waits for a verified reply before arming. If the monitor supports detection, the listener requests automatic listening. A test session has no audio. Automatic reconnects retain explicit choices, even if the user turned the alarm or audio off.
+- A temporary live check ends on release, touch cancellation, focus loss, leaving the activity or losing the connection. A single accessibility click makes a five-second check. The previous mode resumes. A live check can interrupt the rolling buffer.
+- Keep the header, status, controls and primary action in place when opening inline video. Full screen and picture-in-picture reuse the viewer. Hiding the app outside picture-in-picture stops video independently of the connection alarm.
+- Check on phones before relying on the changes. Update in place, verify pairing, compare automatic and continuous listening, interrupt a press, test the connection alarm while locked and confirm that the next monitoring session starts with the camera off.
+
 
 ## Implementation references
 
