@@ -9,6 +9,9 @@ import android.view.View
 import android.view.ViewGroup
 import android.widget.Button
 import android.widget.ImageView
+import android.widget.Switch
+import android.widget.TextView
+import android.os.Looper
 import org.junit.After
 import org.junit.Assert.*
 import org.junit.Before
@@ -44,7 +47,7 @@ class StandbyScreenTest {
             val activity = it.get()
             val shadow = shadowOf(activity)
             assertNull(shadow.nextStartedActivity)
-            activity.window.decorView.flatten().filterIsInstance<Button>().single().performClick()
+            activity.window.decorView.flatten().filterIsInstance<Button>().single { b -> b.text == "Scan QR code" }.performClick()
             val request = shadow.nextStartedActivity
             assertEquals(PrivateScanner::class.java.name, request.component!!.className)
             assertFalse(request.getBooleanExtra("BEEP_ENABLED", true))
@@ -74,7 +77,7 @@ class StandbyScreenTest {
             val shadow = shadowOf(activity)
             assertNull(shadow.lastRequestedPermission)
             val buttons = activity.window.decorView.flatten().filterIsInstance<Button>()
-            buttons.single { button -> button.text == "Start monitor" }.performClick()
+            buttons.single { button -> button.text == "Start monitoring" }.performClick()
             val request = shadow.lastRequestedPermission
             assertTrue(Manifest.permission.RECORD_AUDIO in request.requestedPermissions)
             assertFalse(Manifest.permission.CAMERA in request.requestedPermissions)
@@ -99,8 +102,12 @@ class StandbyScreenTest {
             val activity = it.get()
             val shadow = shadowOf(activity)
             assertNull(shadow.lastRequestedPermission)
-            activity.window.decorView.flatten().filterIsInstance<Button>()
-                .single { button -> button.text == "Start with video" }.performClick()
+            val views = activity.window.decorView.flatten()
+            val video = views.filterIsInstance<Switch>().single()
+            assertFalse(video.isChecked)
+            video.performClick()
+            assertNull(shadow.lastRequestedPermission)
+            views.filterIsInstance<Button>().single { b -> b.text == "Start monitoring" }.performClick()
             val request = shadow.lastRequestedPermission
             assertTrue(Manifest.permission.RECORD_AUDIO in request.requestedPermissions)
             assertTrue(Manifest.permission.CAMERA in request.requestedPermissions)
@@ -120,13 +127,14 @@ class StandbyScreenTest {
         Robolectric.buildActivity(StandbyActivity::class.java).setup().use {
             var stopped = false
             val viewer = VideoPane(it.get(), {}, { stopped = true })
-            val image = viewer.flatten().filterIsInstance<ImageView>().single()
+            val image = viewer.flatten().filterIsInstance<ImageView>().single { v -> v.contentDescription == "Live view from monitor" }
             val stop = viewer.flatten().filterIsInstance<Button>().single { b -> b.text == "Stop" }
             viewer.mode(false, false, "Watching live")
             viewer.frame(Bitmap.createBitmap(32, 24, Bitmap.Config.ARGB_8888))
             val picture = image.drawable
             assertNotNull(picture)
-            assertEquals(View.GONE, stop.visibility)
+            assertEquals(View.VISIBLE, stop.visibility)
+            assertEquals("Hide video", stop.contentDescription)
             viewer.mode(false, true, "Watching live")
             assertSame(picture, image.drawable)
             viewer.mode(true, false, "Watching live")
@@ -143,9 +151,16 @@ class StandbyScreenTest {
         val app = RuntimeEnvironment.getApplication()
         Store(app).save(Config(MONITOR, "monitor.example.com", phone().key))
         Robolectric.buildActivity(StandbyActivity::class.java).setup().use {
-            val actions = it.get().window.decorView.flatten().filterIsInstance<Button>()
-            assertEquals(listOf("Start monitor", "Start with video", "Start standby", "Check for updates"),
-                actions.map { button -> button.text.toString() })
+            shadowOf(Looper.getMainLooper()).idle()
+            val views = it.get().window.decorView.flatten()
+            assertEquals(listOf("Start monitoring"), views.filterIsInstance<Button>()
+                .filter { v -> v.visibility == View.VISIBLE && v !is Switch }.map { b -> b.text.toString() })
+            views.single { v -> v.contentDescription == "Settings" }.performClick()
+            val sheet = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+            val choices = sheet.window!!.decorView.flatten().filterIsInstance<TextView>().map { v -> v.text.toString() }
+            assertTrue(choices.containsAll(listOf("Pair a listener", "Test connection", "Check for updates")))
+            sheet.dismiss()
+            assertFalse(controller.get().starting)
         }
     }
 }

@@ -14,6 +14,7 @@ import android.view.ScaleGestureDetector
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.ImageView
+import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -35,12 +36,13 @@ internal class VideoPane(
         gravity = Gravity.CENTER
         setPadding(dp(8), dp(6), dp(8), dp(6))
         setTextColor(Color.WHITE)
-        setBackgroundColor(0xa0000000.toInt())
+        typeface = resources.getFont(R.font.dm_regular)
+        setBackgroundColor(0xd00b202a.toInt())
         textSize = 14f
     }
     private val controls = LinearLayout(screen).apply {
         gravity = Gravity.CENTER
-        setBackgroundColor(0xbf000000.toInt())
+        setBackgroundColor(0xe00b202a.toInt())
     }
     private val matrix = Matrix()
     private var zoom = 1f
@@ -50,7 +52,7 @@ internal class VideoPane(
     private var frameHeight = 0
     private var status = ""
     private var pip = false
-    private val fullButton: Button
+    private val fullButton: ImageButton
     private val stopButton: Button
 
     init {
@@ -59,35 +61,35 @@ internal class VideoPane(
         addView(picture, LayoutParams(-1, -1))
         addView(caption, LayoutParams(-1, -2, Gravity.TOP))
         addView(controls, LayoutParams(-1, dp(48), Gravity.BOTTOM))
-        fun button(title: String, description: String, action: () -> Unit) = Button(screen).apply {
-            text = title
-            textSize = 14f
+        fun control(icon: Int, label: String, onTap: () -> Unit): ImageButton =
+            screen.tool(icon, label, onTap).also { controls.addView(it, dp(48), -1) }
+        control(R.drawable.ic_minus, "Zoom out") { scale(1 / 1.5f) }
+        control(R.drawable.ic_plus, "Zoom in") { scale(1.5f) }
+        fullButton = control(R.drawable.ic_maximize, "Full screen", toggleFull)
+        if (screen.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE))
+            control(R.drawable.ic_picture_in_picture_2, "Picture in picture") { enterPip() }
+        stopButton = Button(screen).apply {
             isAllCaps = false
-            contentDescription = description
-            setTextColor(Color.WHITE)
+            textSize = 14f
+            text = "Stop"
+            typeface = resources.getFont(R.font.dm_bold)
+            setTextColor(MINT)
             setPadding(0, 0, 0, 0)
             setBackgroundColor(Color.TRANSPARENT)
-            setOnClickListener { action() }
+            setOnClickListener { stop() }
         }
-        controls.addView(button("−", "Zoom out") { scale(1 / 1.5f) }, dp(48), -1)
-        controls.addView(button("+", "Zoom in") { scale(1.5f) }, dp(48), -1)
-        fullButton = button("Full screen", "Full screen", toggleFull)
-        controls.addView(fullButton, LinearLayout.LayoutParams(0, -1, 1f))
-        if (screen.packageManager.hasSystemFeature(PackageManager.FEATURE_PICTURE_IN_PICTURE)) {
-            controls.addView(button("PiP", "Picture in picture") { enterPip() }, dp(48), -1)
-        }
-        stopButton = button("Stop", "Stop watching", stop)
-        controls.addView(stopButton, dp(52), -1)
+        controls.addView(stopButton, dp(64), -1)
         gestures()
     }
 
     fun mode(full: Boolean, inPip: Boolean, message: String) {
         pip = inPip
         status = message
-        fullButton.text = if (full) "Exit" else "Full screen"
+        fullButton.setImageDrawable(screen.symbol(if (full) R.drawable.ic_minimize else R.drawable.ic_maximize, WHITE))
         fullButton.contentDescription = if (full) "Exit full screen" else "Full screen"
         controls.visibility = if (pip) GONE else VISIBLE
-        stopButton.visibility = if (full) VISIBLE else GONE
+        stopButton.contentDescription = if (full) "Stop watching" else "Hide video"
+        stopButton.text = if (full) "Stop" else "Hide"
         updateCaption()
     }
 

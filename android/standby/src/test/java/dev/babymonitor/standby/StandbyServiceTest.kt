@@ -10,6 +10,7 @@ import android.os.Looper
 import android.os.PowerManager
 import android.view.View
 import android.view.ViewGroup
+import android.view.MotionEvent
 import android.widget.Button
 import android.widget.TextView
 import okhttp3.Request
@@ -170,6 +171,14 @@ class StandbyServiceTest {
         controller.destroy()
     }
 
+    private fun View.findViewWithContentDescription(value: String): View? {
+        if (contentDescription == value) return this
+        if (this is ViewGroup) for (index in 0 until childCount) {
+            getChildAt(index).findViewWithContentDescription(value)?.let { return it }
+        }
+        return null
+    }
+
     private fun View.labels(): List<TextView> = when (this) {
         is ViewGroup -> (0 until childCount).flatMap { getChildAt(it).labels() }
         is TextView -> listOf(this)
@@ -305,11 +314,18 @@ class StandbyServiceTest {
             shadowOf(Looper.getMainLooper()).idle()
             val labels = it.get().window.decorView.labels()
             assertFalse(labels.any { v -> v.text.startsWith("Verified while") })
-            labels.filterIsInstance<Button>().single { v -> v.text == "Connection details" }.performClick()
+            it.get().window.decorView.findViewWithContentDescription("Settings")!!.performClick()
+            val panel = org.robolectric.shadows.ShadowDialog.getLatestDialog()
+            val row = panel.window!!.decorView.labels().single { v -> v.text == "Connection details" }
+            (row.parent as View).performClick()
             val dialog = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
             assertTrue(shadowOf(dialog).message.toString().contains("Verified while screen off · 65"))
             dialog.dismiss()
-            labels.filterIsInstance<Button>().single { v -> v.text == "Stop standby" }.performClick()
+            labels.filterIsInstance<Button>().single { v -> v.text == "End test" }.performClick()
+            assertNotNull(service.link)
+            org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+                .getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+            shadowOf(Looper.getMainLooper()).idle()
         }
         assertNull(service.link)
         assertEquals("stop", socket.sent.last().getString("type"))
@@ -444,6 +460,67 @@ class StandbyServiceTest {
         service.onStartCommand(command, 0, 1)
         sockets.single().subscribe()
         return service.link!!
+    }
+
+    @Test fun listenerPressSurvivesRedrawAndVideoDoesNotMoveTheControls() {
+        val controller = Robolectric.buildService(StandbyService::class.java).create()
+        val service = controller.get()
+        val app = shadowOf(service.application)
+        app.setComponentNameAndServiceForBindService(ComponentName(service, StandbyService::class.java),
+            service.onBind(Intent()))
+        service.start(config.copy(role = SUB), "", subscriber, transport, alarmOutput = Alarm())
+        service.onStartCommand(app.nextStartedService, 0, 1)
+        val link = service.link!!
+        val socket = sockets.single()
+        val channel = nonce()
+        socket.receive("challenge", "nonce" to nonce(), "release" to "0.9")
+        socket.receive("joined", "key" to owner.key, "session" to channel, "audio" to AUDIO,
+            "sound" to SOUND, "video" to VIDEO, "peerRelease" to "0.9")
+        val n = socket.sent.last().getString("nonce")
+        val token = nonce()
+        val report = "-35,400,10,0,0,0,-96"
+        socket.receive("reply", "nonce" to n, "permit" to token, "mic" to "ok", "source" to "",
+            "sound" to report, "camera" to "idle", "image" to "",
+            "signature" to owner.sign("reply", channel, n, "", "ok", token, "", "idle,0", report, "", "idle", ""))
+        assertTrue(link.connected && link.watch.armed)
+        Robolectric.buildActivity(StandbyActivity::class.java).setup().use { activity ->
+            val main = shadowOf(Looper.getMainLooper())
+            main.idle()
+            val root = activity.get().window.decorView
+            fun button(label: String) = root.labels().filterIsInstance<Button>().single { it.text == label }
+            val hold = button("Hold to listen")
+            fun press(action: Int) {
+                val event = MotionEvent.obtain(0, 0, action, 10f, 10f, 0)
+                try { hold.dispatchTouchEvent(event) } finally { event.recycle() }
+            }
+            for (end in listOf(MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL)) {
+                press(MotionEvent.ACTION_DOWN)
+                assertEquals(SoundMode.LIVE, link.audio.mode)
+                service.observer?.invoke()
+                assertSame(hold, button("Release to return"))
+                press(end)
+                assertEquals(SoundMode.AUTO, link.audio.mode)
+            }
+            val point = IntArray(2)
+            hold.getLocationInWindow(point)
+            button("Watch video").performClick()
+            main.idle()
+            assertTrue(link.watching)
+            val here = IntArray(2)
+            hold.getLocationInWindow(here)
+            assertArrayEquals(point, here)
+            root.findViewWithContentDescription("Full screen")!!.performClick()
+            root.findViewWithContentDescription("Exit full screen")!!.performClick()
+            root.findViewWithContentDescription("Hide video")!!.performClick()
+            assertFalse(link.watching)
+            press(MotionEvent.ACTION_DOWN)
+            activity.pause()
+            assertEquals(SoundMode.AUTO, link.audio.mode)
+            activity.resume()
+            assertTrue(link.watch.armed)
+        }
+        link.stop()
+        controller.destroy()
     }
 
     @Test fun soundAlertsWhileLockedPulseOncePerEventWithoutStartingPlayback() {

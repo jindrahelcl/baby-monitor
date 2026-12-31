@@ -18,7 +18,6 @@ import android.os.IBinder
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
-import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.*
 import androidx.core.view.WindowCompat
@@ -36,14 +35,26 @@ class PrivateScanner : CaptureActivity() {
 }
 
 class StandbyActivity : Activity() {
-    private val mint = Color.rgb(165, 240, 204)
-    private val warm = Color.rgb(255, 211, 161)
-    private val grey = Color.rgb(190, 210, 216)
-    private val ink = Color.rgb(16, 29, 35)
-    private val panel = Color.rgb(28, 47, 55)
-    private lateinit var body: LinearLayout
+    private lateinit var screen: Lakeside
+    private val scroll get() = screen.scroll
     private lateinit var root: FrameLayout
-    private lateinit var scroll: ScrollView
+    private var allowVideo = false
+    private var sheet: LakeSheet? = null
+    private var modal: AlertDialog? = null
+    private var previous: Link? = null
+    private var pairing = false
+    private var pairingStart = false
+    private var lastQr = ""
+    private var qrView: ImageView? = null
+    private var rendering = false
+    private val refreshMeter = object : Runnable {
+        override fun run() {
+            if (screen.level.visibility != View.VISIBLE) return
+            val audio = link?.audio ?: return
+            screen.level.sample(audio.level)
+            screen.level.postDelayed(this, 100)
+        }
+    }
     private var videoSource: Link? = null
     private var pane: VideoPane? = null
     private var full = false
@@ -57,16 +68,7 @@ class StandbyActivity : Activity() {
     private var service: StandbyService? = null
     private val link get() = service?.link
     private var bound = false
-    private var meter: ProgressBar? = null
     private var soundDialog: AlertDialog? = null
-    private val refreshMeter = object : Runnable {
-        override fun run() {
-            val view = meter ?: return
-            val audio = link?.audio ?: return
-            view.progress = (audio.level + 60).coerceIn(0, 60)
-            body.postDelayed(this, 100)
-        }
-    }
     private var withMicrophone = false
     private var withCamera = false
     private var afterPermission: Config? = null
@@ -80,37 +82,20 @@ class StandbyActivity : Activity() {
 
         override fun onServiceDisconnected(name: ComponentName) {
             service = null
-            note = "Standby interrupted. Start again on this phone."
+            note = "Connection interrupted. Start again on this phone."
             render()
         }
     }
     private var note = ""
-    private fun dp(x: Int) = (x * resources.displayMetrics.density + 0.5).toInt()
-    private fun tile(color: Int) = GradientDrawable().apply {
-        setColor(color)
-        cornerRadius = dp(18).toFloat()
-    }
-
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
-        body = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(20), dp(24), dp(20), dp(24))
+        WindowCompat.setDecorFitsSystemWindows(window, false)
+        screen = Lakeside(this)
+        root = FrameLayout(this).apply {
+            setBackgroundColor(LAKE)
+            addView(scroll, FrameLayout.LayoutParams(-1, -1))
         }
-        scroll = ScrollView(this).apply {
-            addView(body)
-            if (Build.VERSION.SDK_INT >= 30) {
-                @Suppress("DEPRECATION")
-                if (Build.VERSION.SDK_INT < 35) window.setDecorFitsSystemWindows(false)
-                setOnApplyWindowInsetsListener { _, insets ->
-                    val bars = insets.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                    setPadding(bars.left, bars.top, bars.right, bars.bottom)
-                    insets
-                }
-            }
-        }
-        root = FrameLayout(this).apply { addView(scroll, FrameLayout.LayoutParams(-1, -1)) }
         setContentView(root)
         render()
     }
@@ -120,17 +105,19 @@ class StandbyActivity : Activity() {
         bound = bindService(Intent(this, StandbyService::class.java), binding, BIND_AUTO_CREATE)
     }
 
+    override fun onPause() {
+        screen.primary.release()
+        super.onPause()
+    }
+
     override fun onStop() {
-        // The started foreground service keeps the link when the phone locks.
-        soundDialog?.dismiss()
-        soundDialog = null
-        body.removeCallbacks(refreshMeter)
+        // Keep listening and the alarm in the foreground service. A hidden
+        // viewer no longer requests video. Visible PiP remains started.
         service?.observer = null
-        // PiP remains started while visible. A hidden viewer stops requesting
-        // video, leaving audio and the loss alarm under service control.
+        dismissPanels()
+        screen.level.removeCallbacks(refreshMeter)
         val current = link
-        if (current?.config?.role == SUB && current.watching)
-            current.toggleVideo()
+        if (current?.config?.role == SUB && current.watching) current.toggleVideo()
         detachViewer()
         fullscreen(false)
         service = null
@@ -139,250 +126,527 @@ class StandbyActivity : Activity() {
         super.onStop()
     }
 
-    private fun text(value: String, size: Int = 16, color: Int = grey, top: Int = 10) =
-        TextView(this).apply {
-            text = value
-            textSize = size.toFloat()
-            setTextColor(color)
-            if (size >= 20) typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-            setLineSpacing(dp(2).toFloat(), 1f)
-            body.addView(this, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(top) })
-        }
+    private fun dismissPanels() {
+        sheet?.dismiss()
+        modal?.dismiss()
+        soundDialog?.dismiss()
+    }
 
-    private fun action(title: String, primary: Boolean = true, fn: () -> Unit) {
-        body.addView(Button(this).apply {
-            text = title
-            isAllCaps = false
-            textSize = 16f
-            minHeight = dp(54)
-            setTextColor(if (primary) ink else Color.WHITE)
-            background = tile(if (primary) mint else panel)
-            stateListAnimator = null
-            setOnClickListener {
-                isEnabled = false
-                fn()
-                isEnabled = true
-            }
-        }, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(14) })
+    private fun sheet(title: String, build: LakeSheet.() -> Unit) {
+        sheet?.dismiss()
+        val panel = LakeSheet(this, title)
+        sheet = panel
+        panel.setOnDismissListener { if (sheet === panel) sheet = null }
+        panel.build()
+        panel.show()
+    }
+
+    private fun show(builder: AlertDialog.Builder) {
+        val dialog = builder.create()
+        modal = dialog
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.setOnDismissListener { if (modal === dialog) modal = null }
+        dialog.show()
     }
 
     private fun render() {
-        if (isFinishing || isDestroyed) return
+        if (isFinishing || isDestroyed || rendering) return
+        rendering = true
+        try {
+            drawScreen()
+            screen.finishUpdate()
+        } finally {
+            rendering = false
+        }
+    }
+
+    private fun drawScreen() {
         val live = link
         val retry = service?.retryConfig
         val config = live?.config ?: scan?.config ?: retry ?: store.read()
         val monitor = config?.role == MONITOR
-        body.removeCallbacks(refreshMeter)
-        meter = null
-        body.removeAllViews()
+        val invitation = !live?.qr.isNullOrEmpty() || !live?.candidate.isNullOrEmpty()
+        if (live !== previous || live?.watch?.ringing == true || invitation) dismissPanels()
+        previous = live
+        screen.level.removeCallbacks(refreshMeter)
         if (prepareViewer(live)) return
-        text("Baby Monitor", 25, Color.WHITE, 0).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            val icon = getDrawable(R.drawable.mark)!!
-            icon.setBounds(0, 0, dp(36), dp(36))
-            setCompoundDrawablesRelative(icon, null, null, null)
-            compoundDrawablePadding = dp(12)
+        if (live?.qr.isNullOrEmpty()) {
+            lastQr = ""
+            qrView = null
         }
-        if (live == null) text("v" + BuildConfig.VERSION_NAME, 14)
+        val hasMenu = config != null && !checking && scan == null && retry == null && service?.starting == false
+        val brand = if (monitor || config == null || scan != null) "Baby Monitor"
+            else store.monitorName.ifEmpty { "Bedroom" }
+        screen.reset(brand, if (hasMenu) ({ settings(checkNotNull(config), live) }) else null)
+        if (!invitation) screen.picture(pane)
         val message = note.ifEmpty { if (scan == null) service?.result.orEmpty() else "" }
-        if (message.isNotEmpty()) text(message, 16, warm, 20)
-        if (service?.starting == true) {
-            text("Starting…")
-            return
-        }
-        if (config == null) {
-            text("Connect this phone", 23, mint, 28)
-            text("For the bedroom phone, scan the setup code in the Pi terminal. For the subscriber, scan the code on the bedroom phone.")
-            action("Scan QR code") { scanCode() }
-            text("Scanning uses the camera locally. Check the server name before you connect.", 14)
-            return
-        }
-        val monitorName = if (monitor || scan != null) "" else store.monitorName
-        text(if (monitor) "MONITOR" else "SUBSCRIBER", 13, mint, 20)
-        text(monitorName.ifEmpty { config.host }, 19, Color.WHITE, 4)
-        if (monitorName.isNotEmpty() && live == null) text(config.host, 14)
-        if (checking) {
-            text("Checking for updates on the Pi…", 17)
-            return
-        }
-        if (live == null) {
-            if (retry != null && scan == null) {
-                val microphone = service?.retryMicrophone == true
-                val camera = service?.retryCamera == true
-                text("Setup paused", 22, Color.WHITE, 24)
-                text(if (camera) "Microphone and camera off. Retry will restart the microphone and allow video on request."
-                    else if (microphone) "Microphone off. Retry will turn it back on and use the same code."
-                    else "Check your connection, then retry with the same code.")
-                action("Retry") { begin(config, microphone, camera) }
-                action("Cancel", false) {
-                    service?.discardRetry()
-                    note = ""
-                    render()
-                }
-                return
+        when {
+            service?.starting == true -> screen.headline(if (monitor) "Starting…" else "Connecting…", "")
+            checking -> screen.headline("Checking for updates", "Connecting to your Pi…")
+            config == null -> {
+                screen.headline("Connect this phone", "Scan the setup code on your Pi or the invitation on the bedroom phone.")
+                screen.note(message, true)
+                screen.action("Scan QR code", R.drawable.ic_qr_code) { scanCode() }
+                screen.footer("The camera is only used to scan", R.drawable.ic_lock_keyhole)
             }
-            text(if (scan != null) "Check this server" else "Disconnected", 22, Color.WHITE, 24)
-            if (scan != null) {
-                text("Continue only if this is your own server and the code came from a trusted screen.")
-            }
-            if (monitor) {
-                text("Monitoring keeps the microphone on while locked. Turn on Do Not Disturb and check exceptions first.")
-                action("Start monitor") { begin(config, true) }
-                text("Audio only. The camera stays off.", 14)
-                action("Start with video", false) { begin(config, true, true) }
-                text("Also allow paired subscribers to watch. The camera opens only while requested.", 14)
-                action("Start standby", false) { begin(config, false) }
-                text("Test the connection with the microphone and camera off.", 14)
-            } else {
-                text("Connect first, then choose audio, alerts or video.")
-                action(if (scan == null) "Connect" else "Request pairing") { begin(config, false) }
-            }
-            if (scan != null) action("Cancel", false) {
-                scan = null
-                note = ""
-                render()
-            } else {
-                if (!monitor) {
-                    action("Name this monitor", false) {
-                        editName("Monitor name", store.monitorName) { if (store.read() == config) store.monitorName = it }
-                    }
-                    action("Scan another invitation", false) { scanCode() }
-                }
-                val update = download?.takeIf { it.first == config }?.second
-                if (update == null) action("Check for updates", false) { checkUpdate(config) }
-                else {
-                    action("Install v$update") { installUpdate(config, update) }
-                    action("Dismiss update", false) {
-                        updater.discard()
-                        download = null
-                        note = ""
-                        render()
-                    }
-                }
-            }
-            if (!monitor) reportButton()
-            return
-        }
-        val state = when (live.status) {
-            "Subscriber authenticated" -> "Monitor running"
-            "Monitor authenticated" -> "Monitor connected"
-            "Waiting for subscriber" -> if (live.audio.input != null) "Monitor running · Waiting for subscriber" else live.status
-            else -> live.status
-        }
-        text(state, 22, Color.WHITE, 18).apply {
-            background = tile(panel)
-            setPadding(dp(16), dp(16), dp(16), dp(16))
-        }
-        if (live.routeLabel.isNotEmpty()) text(live.routeLabel, 15, mint)
-        if (live.versionNotice.isNotEmpty()) text(live.versionNotice, 14, warm)
-        val audio = live.audio
-        val detail = live.audioStatus
-        if (detail.isNotEmpty()) text(detail, 18,
-            if (audio.health in liveStates && !audio.missing) mint else warm)
-        if (audio.input != null || audio.available && audio.listening) {
-            meter = ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal).apply {
-                contentDescription = "Sound level"
-                max = 60
-                body.addView(this, LinearLayout.LayoutParams(-1, dp(18)).also { it.topMargin = dp(6) })
-            }
-            refreshMeter.run()
-        }
-        if (!monitor && live.watch.ringing) showAlarm(live)
-        if (!monitor && live.powerLabel.isNotEmpty())
-            text(live.powerLabel, 15, if (live.power?.low == true) warm else grey)
-        if (monitor && live.videoStatus.isNotEmpty()) text(live.videoStatus, 16, mint)
-        if (!monitor && live.watching) {
-            pane?.let { body.addView(it, LinearLayout.LayoutParams(-1, dp(318)).also { p -> p.topMargin = dp(12) }) }
-            action("Stop watching", false) { live.toggleVideo() }
-        } else if (!monitor && live.connected && live.videoAvailable) {
-            action("Watch", false) { live.toggleVideo() }
-        }
-        if (!monitor && live.connected) {
-            if (!audio.available) text("Standby only · Use Start monitor on the bedroom phone for audio.", 14)
-            else if (!audio.controls) action(if (audio.listening) "Stop listening" else "Listen") { live.toggleListening() }
-            else {
-                when (audio.mode) {
-                    SoundMode.IDLE -> {
-                        val preferred = store.lastMode
-                        val modes = listOf(SoundMode.LIVE to "Listen", SoundMode.AUTO to "Listen on sound",
-                            SoundMode.NOTIFY to "Alert only").sortedBy { it.first != preferred }
-                        modes.forEachIndexed { index, (mode, title) ->
-                            action(title, index == 0) { live.select(mode) }
-                        }
-                    }
-                    SoundMode.NOTIFY -> {
-                        text("One alert per event. Room audio stays on the monitor.", 14)
-                        action("Stop alerts") { live.select(SoundMode.IDLE) }
-                    }
-                    SoundMode.AUTO -> {
-                        text("Includes up to 5 seconds before the trigger. Switch to Listen for live audio.", 14)
-                        action("Stop listening on sound") { live.select(SoundMode.IDLE) }
-                    }
-                    SoundMode.LIVE -> action("Stop listening") { live.select(SoundMode.IDLE) }
-                }
-                text(if (audio.applying) "Waiting for monitor confirmation…" else audio.options.label(), 14)
-                action("Sound settings", false) { soundSettings(live) }
-            }
-        }
-        if (!monitor && live.connected && audio.available) {
-            action("Listening volume · " + store.volume + "%", false) { volumeDialog(live) }
-        }
-        if (!monitor && !live.watch.ringing && (live.connected || live.watch.armed || live.watch.testing)) {
-            showAlarm(live)
-        }
-        if (monitor && audio.input != null) text(audio.options.label(), 14)
-        if (monitor && audio.input == null) text("Standby · Microphone off", 15)
-        if (monitor && audio.input != null && live.connected && !audio.available && !live.multi && !live.hasDirect)
-            text("Standby connection only · Check the Pi and subscriber versions.", 14, warm)
-        if (monitor && (live.ready || live.subscribers.isNotEmpty())) {
-            when {
-                live.qr.isNotEmpty() -> {
-                    showQr(live.qr)
-                    text("One use. Expires in two minutes. Keep this screen private.", 14)
-                    action("Cancel invitation", false) { live.cancelInvite() }
-                }
-                live.candidate.isNotEmpty() -> {
-                    val key = live.candidate
-                    text("Approve only if all four groups match the subscriber screen.", 16, warm)
-                    code(key)
-                    action("Codes match · Approve") { if (live.candidate == key) live.approve() }
-                    action("Reject", false) { live.cancelInvite() }
-                }
-                else -> {
-                    val subscribers = live.subscribers
-                    if (subscribers.isEmpty()) text("No subscriber approved. Keep both screens nearby for pairing.")
-                    if (live.ready && subscribers.all { it.approved } && subscribers.size < (if (live.multi) 2 else 1)) {
-                        action(if (subscribers.isEmpty()) "Pair a subscriber" else "Pair another subscriber") { live.invite() }
-                    }
-                    for (subscriber in subscribers) {
-                        val number = subscriber.slot + 1
-                        val state = when {
-                            !subscriber.approved -> "Unexpected device. Revoke before pairing."
-                            subscriber.connected -> subscriber.summary
-                            else -> "Offline"
-                        }
-                        val alias = if (subscriber.approved) store.name(subscriber.slot, subscriber.key) else ""
-                        val title = alias.ifEmpty { "Subscriber $number" }
-                        text("$title · $state", 17, if (subscriber.approved) grey else warm, 20)
-                        action("Manage $title", false) { manage(live, subscriber, title, alias) }
-                    }
-                }
-            }
-        } else if (!monitor && !live.connected && !live.terminal && live.reconnects == 0 && store.read() != config) {
-            text(if (live.ready) "This phone’s fingerprint" else "Match this code on the monitor.")
-            code(live.localKey)
-        }
-        action(if (audio.input != null) "Stop monitor" else if (monitor) "Stop standby" else "Disconnect", false) { live.stop() }
-        if (!monitor) reportButton()
-        action("Connection details", false) {
-            val info = listOf("App v" + BuildConfig.VERSION_NAME, config.host,
-                "Verified while screen off · ${service?.screenOffProofs ?: 0}",
-                "Reconnect attempts · ${live.reconnects}")
-            AlertDialog.Builder(this).setTitle("Connection details").setMessage(info.joinToString("\n"))
-                .setPositiveButton("Close", null).show()
+            live == null -> disconnected(config, retry, message)
+            monitor -> monitorScreen(live)
+            else -> listenerScreen(live)
         }
     }
 
+    private fun disconnected(config: Config, retry: Config?, message: String) {
+        val monitor = config.role == MONITOR
+        if (retry != null && scan == null) {
+            val microphone = service?.retryMicrophone == true
+            val camera = service?.retryCamera == true
+            screen.headline("Setup paused", config.host, true)
+            screen.note(message, true)
+            screen.note(when {
+                camera -> "Retry will restart the microphone and allow video on request."
+                microphone -> "Retry will turn the microphone back on."
+                else -> "Check your connection, then retry with the same code."
+            })
+            screen.action("Retry") { begin(retry, microphone, camera) }
+            screen.footer("Cancel") {
+                service?.discardRetry()
+                note = ""
+                render()
+            }
+            return
+        }
+        if (scan != null) {
+            screen.headline("Check this server", config.host)
+            screen.note("Continue only if this is your server and the code came from a trusted screen.")
+            screen.note(message, true)
+            screen.note(if (monitor) "Setup keeps the microphone and camera off."
+                else "After approval, the connection alarm and Listen on sound turn on.")
+            screen.action(if (monitor) "Set up monitor" else "Request pairing", R.drawable.ic_radio) {
+                pairingStart = monitor
+                begin(config, false)
+            }
+            screen.footer("Cancel") {
+                scan = null
+                allowVideo = false
+                pairingStart = false
+                note = ""
+                render()
+            }
+            return
+        }
+        val version = download?.takeIf { it.first == config }?.second
+        if (version != null) {
+            screen.headline("Update available", message)
+            screen.action("Install v$version", R.drawable.ic_download) { installUpdate(config, version) }
+            screen.footer("Dismiss update") {
+                updater.discard()
+                download = null
+                note = ""
+                render()
+            }
+            return
+        }
+        if (monitor) {
+            screen.headline("Ready to start", "The microphone stays on\nwhen you lock this phone.")
+            screen.options.switchRow(R.drawable.ic_video, "Allow video on request", allowVideo) {
+                allowVideo = it
+                videoHint()
+            }
+            screen.action("Start monitoring", R.drawable.ic_mic) {
+                pairingStart = false
+                begin(config, true, allowVideo)
+            }
+            videoHint()
+        } else {
+            screen.headline("Disconnected", "Connect to the bedroom phone.")
+            screen.options.row(R.drawable.ic_audio_lines, "Listen on sound", "On connect")
+            screen.options.line()
+            screen.options.row(R.drawable.ic_shield_check, "Connection alarm", store.alarm.delay.toString() + " s")
+            screen.action("Connect", R.drawable.ic_radio) { begin(config, false) }
+            screen.footer("Alarm turns on when connected", R.drawable.ic_shield_check)
+        }
+        if (message != "Disconnected." && !(monitor && message in listOf("Monitor stopped.", "Standby stopped.")))
+            screen.note(message, message != "Monitor stopped.")
+    }
+
+    private fun videoHint() {
+        if (allowVideo) screen.footer("Only paired listeners can watch", R.drawable.ic_video)
+        else screen.footer("Camera stays off", R.drawable.ic_lock_keyhole)
+    }
+
+    private fun canPair(live: Link) = live.ready && live.subscribers.all { it.approved } &&
+        live.subscribers.size < (if (live.multi) 2 else 1) && live.qr.isEmpty() && live.candidate.isEmpty()
+
+    private fun monitorScreen(live: Link) {
+        val input = live.audio.input
+        if (live.qr.isNotEmpty()) {
+            screen.picture(invitation(live.qr), qr = true)
+            screen.headline("Pair a listener", "Scan this code on the other phone.")
+            screen.note("One use. Expires in two minutes. Keep this screen private.")
+            screen.action("Cancel invitation", R.drawable.ic_x) { live.cancelInvite(); render() }
+            screen.footer(if (input == null) "Microphone and camera off" else live.audioStatus)
+            return
+        }
+        if (live.candidate.isNotEmpty()) {
+            val key = live.candidate
+            screen.picture(null)
+            screen.headline("Compare the codes", "Approve only if all four groups match on both screens.")
+            code(key)
+            screen.action("Codes match · Approve", R.drawable.ic_check) {
+                if (link === live && live.candidate == key) live.approve()
+            }
+            screen.footer("Reject") { if (live.candidate == key) live.cancelInvite(); render() }
+            return
+        }
+        if (pairingStart && live.ready) {
+            pairingStart = false
+            if (canPair(live)) live.invite()
+        }
+        val devices = live.subscribers
+        val count = devices.count { it.connected && it.approved }
+        val audience = when (count) {
+            0 -> "Waiting for a listener"
+            1 -> "1 listener"
+            else -> "$count listeners"
+        }
+        val problem = input != null && live.audio.health !in liveStates
+        val title = when {
+            input == null -> "Connection test"
+            problem -> "Check microphone"
+            else -> "Monitoring"
+        }
+        screen.headline(title, when {
+            problem -> live.audioStatus
+            input == null -> "Microphone and camera off"
+            else -> "Microphone on · $audience"
+        }, problem)
+        if (input != null) level()
+        if (input != null) {
+            val value = when {
+                live.camera == null -> "Off"
+                live.videoStatus.startsWith("Camera off") -> "On request"
+                else -> live.videoStatus
+            }
+            screen.options.row(if (live.camera == null) R.drawable.ic_video_off else R.drawable.ic_video,
+                "Camera", value, live.videoStatus.startsWith("Sending"))
+        }
+        if (devices.isEmpty() && canPair(live)) {
+            screen.options.row(R.drawable.ic_qr_code, "Pair a listener") { live.invite() }
+        } else if (devices.isNotEmpty()) {
+            screen.options.row(R.drawable.ic_users, "Listeners", "$count connected") { listeners(live) }
+        }
+        if (devices.any { !it.approved }) screen.note("Unrecognized listener. Check paired devices.", true)
+        if (!live.ready && !live.hasDirect && live.routeLabel.isEmpty()) screen.note(live.status, true)
+        if (live.status == "Reply overdue") screen.note("Listener reply overdue", true)
+        if (live.connected && input != null && !live.audio.available && !live.multi && !live.hasDirect)
+            screen.note("This listener only supports a connection test.", true)
+        screen.note(live.versionNotice, true)
+        screen.action(if (input == null) "End test" else "Stop monitoring", R.drawable.ic_square, danger = true) {
+            confirmEnd(live)
+        }
+        screen.footer(live.routeLabel.ifEmpty { if (live.ready) "Connected to the Pi" else "" }, R.drawable.ic_wifi)
+    }
+
+    private fun level() {
+        screen.level.visibility = View.VISIBLE
+        refreshMeter.run()
+    }
+
+    private fun listenerScreen(live: Link) {
+        val audio = live.audio
+        val watch = live.watch
+        if (pairing && live.connected) pairing = false
+        if (!live.connected && !live.terminal && live.reconnects == 0 && pairing) {
+            screen.headline("Waiting for approval", "Compare this code on the bedroom phone.")
+            code(live.localKey)
+            screen.action("Cancel pairing", R.drawable.ic_x) { live.stop() }
+            return
+        }
+        val failure = watch.failure
+        val problem = when {
+            watch.testRinging -> "Test alarm"
+            failure != null -> failure.label
+            live.terminal -> live.status
+            live.status == "Reply overdue" -> "Monitor reply overdue"
+            live.connected && audio.available && audio.health !in liveStates -> micLabel(audio.health)
+            live.connected && audio.missing -> "No fresh audio"
+            else -> ""
+        }
+        val mode = live.selectedMode
+        val playing = audio.mode == SoundMode.AUTO && audio.expecting
+        val title = when {
+            watch.testRinging -> "Test alarm"
+            problem.isNotEmpty() -> "Check the monitor"
+            !live.connected -> if (live.reconnects > 0) "Reconnecting…" else "Connecting…"
+            !audio.available -> "Connection test"
+            audio.mode == SoundMode.IDLE -> "Audio off"
+            audio.mode == SoundMode.NOTIFY -> if (audio.report.active) "Sound detected" else "Alerts only"
+            playing -> "Sound detected"
+            else -> live.audioStatus.ifEmpty { "Connected" }
+        }
+        val battery = live.power?.takeIf { live.powerLabel.isNotEmpty() }
+        val route = listOfNotNull(live.routeLabel, battery?.let {
+            it.percent.toString() + "%" + if (it.plugged) " · Plugged in" else if (it.low) " · Low battery" else ""
+        }).joinToString("   ·   ")
+        val detail = when {
+            watch.testRinging -> "This is a test of the connection alarm."
+            problem.isNotEmpty() -> problem + if (watch.acknowledged) " · Silenced until recovery" else ""
+            !live.connected -> live.status
+            !audio.available -> "Microphone and camera off · $route"
+            else -> route
+        }
+        screen.headline(title, detail, problem.isNotEmpty() || battery?.low == true,
+            when {
+                problem.isNotEmpty() || !live.connected -> 0
+                battery?.plugged == true -> R.drawable.ic_battery_charging
+                battery != null -> R.drawable.ic_battery_medium
+                else -> R.drawable.ic_wifi
+            })
+        if (!live.watching && live.connected && live.videoAvailable) screen.watch { live.toggleVideo() }
+        else if (!live.watching && audio.expecting) level()
+        if (live.connected && audio.available) {
+            screen.options.row(mode.icon, mode.label, arrow = R.drawable.ic_chevron_down) { modeSheet(live) }
+            screen.options.line()
+        }
+        if (live.connected || watch.armed || watch.testing) {
+            val state = when {
+                watch.testing -> "Testing"
+                watch.acknowledged -> "Silenced"
+                watch.armed -> "On · " + watch.options.delay + " s"
+                else -> "Off"
+            }
+            screen.options.row(if (watch.armed) R.drawable.ic_shield_check else R.drawable.ic_shield_off,
+                "Connection alarm", state, watch.armed) { alarmSheet(live) }
+        }
+        if (watch.testing && !watch.ringing) screen.note("Test scheduled. Lock the phone now.")
+        if (audio.applying) screen.note("Waiting for sound settings to update…")
+        if (watch.armed || watch.testing) {
+            val warnings = service?.settings.orEmpty().split(" · ").filterNot {
+                it.startsWith("Alarm volume ") && it.contains("/") || it == "DND off" || it == "DND"
+            }
+            screen.note(warnings.joinToString(" · "), true)
+        }
+        screen.note(service?.alarmProblem.orEmpty(), true)
+        screen.note(live.versionNotice, true)
+        if (watch.ringing) {
+            screen.action("Silence alarm", R.drawable.ic_bell) { service?.acknowledge() }
+        } else if (live.connected && audio.available) {
+            if (mode == SoundMode.LIVE) {
+                val back = if (audio.controls) SoundMode.AUTO else SoundMode.IDLE
+                screen.action(if (audio.controls) back.label else "Stop listening", back.icon) { live.select(back) }
+            } else {
+                screen.action(if (live.previewing) "Release to return" else "Hold to listen", R.drawable.ic_ear, hold = live)
+            }
+        } else {
+            screen.action("Disconnect", R.drawable.ic_x, danger = true) { confirmEnd(live) }
+            return
+        }
+        screen.footer("Disconnect") { confirmEnd(live) }
+    }
+    private fun settings(config: Config, live: Link?) = sheet("Settings") {
+        if (live == null) {
+            if (config.role == MONITOR) {
+                option(R.drawable.ic_qr_code, "Pair a listener") {
+                    if (idle(config)) {
+                        pairingStart = true
+                        begin(config, false)
+                    }
+                }
+                option(R.drawable.ic_radio, "Test connection") {
+                    if (idle(config)) {
+                        pairingStart = false
+                        begin(config, false)
+                    }
+                }
+                note("Pairing and connection tests keep the microphone and camera off.")
+            } else {
+                option(R.drawable.ic_ear, "Name this monitor") {
+                    editName("Monitor name", store.monitorName) { if (store.read() == config) store.monitorName = it }
+                }
+                option(R.drawable.ic_qr_code, "Scan another invitation") { scanCode() }
+            }
+            items.line()
+            option(R.drawable.ic_download, "Check for updates") { checkUpdate(config) }
+        } else {
+            if (config.role == MONITOR) {
+                option(R.drawable.ic_users, "Paired listeners", live.subscribers.size.toString()) { listeners(live) }
+                if (canPair(live)) option(R.drawable.ic_qr_code, "Pair a listener") {
+                    if (link === live && canPair(live)) live.invite()
+                }
+                if (live.audio.input != null) note(live.audio.options.label())
+            } else {
+                if (live.connected && live.audio.available) {
+                    option(R.drawable.ic_headphones, "Room sound") { modeSheet(live) }
+                    if (live.audio.controls) option(R.drawable.ic_sliders_horizontal, "Sound settings") { soundSettings(live) }
+                }
+                if (live.connected || live.watch.armed || live.watch.testing) {
+                    option(R.drawable.ic_shield_check, "Connection alarm", if (live.watch.armed) "On" else "Off") { alarmSheet(live) }
+                }
+            }
+            items.line()
+            option(R.drawable.ic_radio, "Connection details") {
+                val detail = listOf("App v" + BuildConfig.VERSION_NAME, config.host, live.status, live.routeLabel,
+                    live.audioStatus, live.videoStatus, live.powerLabel, live.versionNotice,
+                    "Verified while screen off · ${service?.screenOffProofs ?: 0}", "Reconnect attempts · ${live.reconnects}")
+                show(AlertDialog.Builder(this@StandbyActivity).setTitle("Connection details")
+                    .setMessage(detail.filter(String::isNotEmpty).joinToString("\n")).setPositiveButton("Close", null))
+            }
+        }
+        if (config.role == SUB && !service?.sessionReport.isNullOrEmpty()) {
+            option(R.drawable.ic_audio_lines, "Session report") {
+                show(AlertDialog.Builder(this@StandbyActivity).setTitle("Session report")
+                    .setMessage(service?.sessionReport).setPositiveButton("Close", null))
+            }
+        }
+        note("Baby Monitor v" + BuildConfig.VERSION_NAME + " · " + config.host)
+    }
+
+    private fun listeners(live: Link) = sheet("Paired listeners") {
+        if (link !== live) return@sheet
+        for (device in live.subscribers) {
+            val alias = if (device.approved) store.name(device.slot, device.key) else ""
+            val label = alias.ifEmpty { "Listener ${device.slot + 1}" }
+            option(R.drawable.ic_headphones, label) { manage(live, device, label, alias) }
+            note(if (device.approved) device.summary else "Unexpected device. Revoke before pairing.", !device.approved)
+            items.line()
+        }
+        if (canPair(live)) option(R.drawable.ic_qr_code, "Pair a listener") {
+            if (link === live && canPair(live)) live.invite()
+        } else if (!live.ready) note("Connect the monitor to the Pi to pair a new listener.")
+    }
+
+    private fun confirmEnd(live: Link) {
+        val monitor = live.config.role == MONITOR
+        val test = monitor && live.audio.input == null
+        val title = if (test) "End test" else if (monitor) "Stop monitoring" else "Disconnect"
+        show(AlertDialog.Builder(this).setTitle("$title?")
+            .setMessage(when {
+                test -> "This ends the connection test for all listeners."
+                monitor -> "This disconnects everyone and turns off the microphone and camera."
+                else -> "Listening and the connection alarm will stop on this phone."
+            })
+            .setNegativeButton("Cancel", null)
+            .setPositiveButton(title) { _, _ -> if (link === live) live.stop() })
+    }
+
+    private fun modeSheet(live: Link) = sheet("Room sound") {
+        val modes = if (live.audio.controls) listOf(SoundMode.AUTO, SoundMode.LIVE, SoundMode.NOTIFY, SoundMode.IDLE)
+            else listOf(SoundMode.LIVE, SoundMode.IDLE)
+        for (mode in modes) {
+            option(mode.icon, mode.label, selected = mode == live.selectedMode) {
+                if (link === live && live.connected && (!mode.events || live.audio.controls)) live.select(mode)
+            }
+        }
+        items.line()
+        if (live.audio.controls) note("Listen on sound includes up to 5 seconds before the sound.")
+        val label = word("Listening volume · ${store.volume}%", 14, GREY)
+        label.setPadding(0, dp(12), 0, 0)
+        items.addView(label)
+        val bar = SeekBar(this@StandbyActivity).apply {
+            min = 1
+            max = 100
+            progress = store.volume
+            contentDescription = "Listening volume"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(view: SeekBar, progress: Int, user: Boolean) {
+                    if (user && link === live) {
+                        live.setVolume(progress)
+                        label.text = "Listening volume · $progress%"
+                    }
+                }
+                override fun onStartTrackingTouch(view: SeekBar) {}
+                override fun onStopTrackingTouch(view: SeekBar) {}
+            })
+        }
+        items.addView(bar, -1, dp(48))
+        if (live.audio.controls) option(R.drawable.ic_sliders_horizontal, "Sound settings") {
+            if (link === live && live.connected && live.audio.controls) soundSettings(live)
+        }
+    }
+
+    private fun alarmSheet(live: Link) {
+        val host = service ?: return
+        val watch = live.watch
+        sheet("Connection alarm") {
+            if (watch.testing) {
+                note(watch.summary())
+                option(R.drawable.ic_x, "Cancel alarm test") { if (link === live) host.disarm() }
+                return@sheet
+            }
+            if (watch.ringing) {
+                option(R.drawable.ic_bell, "Silence alarm") { if (link === live) host.acknowledge() }
+                return@sheet
+            }
+            if (!live.terminal) {
+                items.switchRow(R.drawable.ic_shield_check, "Alarm for this session", watch.armed) { checked ->
+                    dismiss()
+                    if (link === live) {
+                        if (!checked) host.disarm()
+                        else if (!live.armAlarm()) Toast.makeText(this@StandbyActivity,
+                            "Wait for a fresh monitor reply.", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            note("The alarm sounds if the monitor stops replying, its microphone stops working or audio stops arriving.")
+            if (watch.failure == null) {
+                val times = LinearLayout(this@StandbyActivity)
+                for (delay in listOf(10, 15, 30, 60)) {
+                    val chosen = watch.options.delay == delay
+                    times.addView(Button(this@StandbyActivity).apply {
+                        text = "$delay s"
+                        isAllCaps = false
+                        isSelected = chosen
+                        setTextColor(if (chosen) INK else WHITE)
+                        textSize = 14f
+                        typeface = resources.getFont(R.font.dm_bold)
+                        setPadding(0, 0, 0, 0)
+                        minHeight = dp(48)
+                        background = GradientDrawable().apply {
+                            cornerRadius = dp(14).toFloat()
+                            setColor(if (chosen) MINT else PANEL)
+                        }
+                        setOnClickListener {
+                            if (link === live) {
+                                host.configure(watch.options.copy(delay = delay))
+                                alarmSheet(live)
+                            }
+                        }
+                    }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
+                }
+                items.addView(times, -1, -2)
+                option(R.drawable.ic_sliders_horizontal, "Alarm settings") { alarmSettings(live, host) }
+                if (!watch.armed && live.connected)
+                    option(R.drawable.ic_bell, "Test alarm in 5 seconds") { if (link === live) host.testAlarm() }
+            }
+            note("The alarm turns on each time you connect.")
+            if (watch.armed) note("Turn it off here to run a test. Check that you hear it with the phone locked.")
+            note(host.settings)
+            note(host.alarmProblem, true)
+            note(host.alarmHistory)
+        }
+    }
+
+    private fun code(key: String) {
+        screen.options.addView(word(fingerprint(key), 21, MINT, true).apply {
+            typeface = Typeface.MONOSPACE
+            gravity = Gravity.CENTER
+        }, -1, -2)
+    }
+
+    private fun invitation(payload: String): ImageView {
+        qrView?.takeIf { lastQr == payload }?.let { return it }
+        val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 600, 600)
+        val pixels = IntArray(600 * 600) { if (matrix[it % 600, it / 600]) Color.BLACK else Color.WHITE }
+        val bitmap = Bitmap.createBitmap(pixels, 600, 600, Bitmap.Config.RGB_565)
+        lastQr = payload
+        return ImageView(this).apply {
+            setImageBitmap(bitmap)
+            contentDescription = "Private listener invitation"
+            scaleType = ImageView.ScaleType.FIT_CENTER
+            setPadding(dp(16), dp(6), dp(16), dp(16))
+            qrView = this
+        }
+    }
     private fun editName(title: String, current: String, save: (String) -> Unit) {
         val name = EditText(this).apply {
             hint = "Name on this phone"
@@ -391,61 +655,28 @@ class StandbyActivity : Activity() {
             filters = arrayOf(android.text.InputFilter.LengthFilter(32))
             setSelectAllOnFocus(true)
         }
-        AlertDialog.Builder(this).setTitle(title).setView(name).setNegativeButton("Cancel", null)
+        show(AlertDialog.Builder(this).setTitle(title).setView(name).setNegativeButton("Cancel", null)
             .setPositiveButton("Save") { _, _ ->
                 save(name.text.toString())
                 render()
-            }.show()
+            })
     }
 
     private fun manage(live: Link, device: SubscriberInfo, title: String, alias: String) {
         fun stillHere() = link === live && live.subscribers.any { it.slot == device.slot && it.key == device.key }
         val dialog = AlertDialog.Builder(this).setTitle(title)
-            .setMessage("Subscriber ${device.slot + 1} · " + fingerprint(device.key))
+            .setMessage("Listener ${device.slot + 1} · " + fingerprint(device.key))
             .setNegativeButton("Close", null)
             .setNeutralButton("Revoke") { _, _ ->
-                AlertDialog.Builder(this).setTitle("Revoke $title?")
+                show(AlertDialog.Builder(this).setTitle("Revoke $title?")
                     .setMessage("This disconnects the device. It will need a new invitation to connect again.")
                     .setNegativeButton("Cancel", null)
-                    .setPositiveButton("Revoke") { _, _ -> if (stillHere()) live.revoke(device.slot) }.show()
+                    .setPositiveButton("Revoke") { _, _ -> if (stillHere()) live.revoke(device.slot) })
             }
         if (device.approved) dialog.setPositiveButton("Rename") { _, _ ->
-            editName("Subscriber name", alias) { if (stillHere()) store.rename(device.slot, device.key, it) }
+            editName("Listener name", alias) { if (stillHere()) store.rename(device.slot, device.key, it) }
         }
-        dialog.show()
-    }
-
-    private fun volumeDialog(live: Link) {
-        val bar = SeekBar(this).apply {
-            min = 1
-            max = 100
-            progress = store.volume
-            contentDescription = "Listening volume"
-        }
-        fun title() = "Listening volume · ${bar.progress}%"
-        val dialog = AlertDialog.Builder(this).setTitle(title())
-            .setMessage("Alarm volume stays separate.").setView(bar)
-            .setPositiveButton("Done", null).show()
-        bar.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-            override fun onProgressChanged(view: SeekBar, progress: Int, user: Boolean) {
-                if (user && link === live) {
-                    live.setVolume(progress)
-                    dialog.setTitle(title())
-                }
-            }
-            override fun onStartTrackingTouch(view: SeekBar) {}
-            override fun onStopTrackingTouch(view: SeekBar) {}
-        })
-        dialog.setOnDismissListener { render() }
-    }
-
-    private fun reportButton() {
-        val host = service ?: return
-        if (host.sessionReport.isEmpty()) return
-        action("Session report", false) {
-            AlertDialog.Builder(this).setTitle("Session report")
-                .setMessage(host.sessionReport).setPositiveButton("Close", null).show()
-        }
+        show(dialog)
     }
 
     private fun detachViewer() {
@@ -481,7 +712,10 @@ class StandbyActivity : Activity() {
         }, { videoSource?.toggleVideo() }).also { pane = it }
         viewer.mode(full, pip, source?.videoStatus ?: "Video stopped")
         if (overlay) {
-            if (viewer.parent !== root) root.addView(viewer, FrameLayout.LayoutParams(-1, -1))
+            if (viewer.parent !== root) {
+                (viewer.parent as? ViewGroup)?.removeView(viewer)
+                root.addView(viewer, FrameLayout.LayoutParams(-1, -1))
+            }
         } else if (viewer.parent === root) root.removeView(viewer)
         return overlay
     }
@@ -594,44 +828,8 @@ class StandbyActivity : Activity() {
                 soundDialog = null
                 if (!applied) current.settings(false)
             }.show()
+        soundDialog?.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         bar.post(refresh)
-    }
-
-    private fun showAlarm(current: Link) {
-        val host = service ?: return
-        val watch = current.watch
-        val options = watch.options
-        val warning = watch.failure != null || watch.ringing
-        text(watch.summary(), if (warning) 21 else 18, if (warning) warm else mint, 18)
-        if (watch.ringing) action("Silence alarm") { host.acknowledge() }
-        if (host.alarmProblem.isNotEmpty()) text(host.alarmProblem, 15, warm)
-        if (host.settings.isNotEmpty()) text(host.settings, 14)
-        if (host.alarmHistory.isNotEmpty() && !watch.ringing) text(host.alarmHistory, 14)
-        when {
-            watch.testing -> if (!watch.ringing) action("Cancel alarm test", false) { host.disarm() }
-            watch.armed -> {
-                if (!current.terminal) action("Turn off loss alarm", false) { host.disarm() }
-                if (current.terminal) text("Disconnect, then check the monitor before connecting again.", 14, warm)
-            }
-            else -> {
-                val modes = when {
-                    options.sound && options.vibrate -> "Sound and vibration"
-                    options.sound -> "Sound"
-                    else -> "Vibration"
-                }
-                text("Check Bedtime and Do Not Disturb exceptions. Test while locked before arming.", 14)
-                if (current.power != null && options.power) text("Arming includes unplugged and low battery alerts.", 14)
-                action("Arm loss alarm · " + options.delay + " s") {
-                    note = ""
-                    if (!current.armAlarm()) {
-                        note = "Wait for a fresh monitor reply."
-                        render()
-                    }
-                }
-                action("Test alarm in 5 seconds", false) { host.testAlarm() }
-                action(modes + " · Change settings", false) { alarmSettings(current, host) }
-            }
-        }
     }
 
     private fun alarmSettings(current: Link, host: StandbyService) {
@@ -660,29 +858,13 @@ class StandbyActivity : Activity() {
         }
         val battery = option("Monitor unplugged or battery at 20%", options.power)
         val recovered = option("One short cue after alarm recovery", options.recovery)
-        AlertDialog.Builder(this).setTitle("Loss alarm settings")
+        show(AlertDialog.Builder(this).setTitle("Connection alarm settings")
             .setView(ScrollView(this).apply { addView(choices) })
             .setNegativeButton("Cancel", null)
             .setPositiveButton("Apply") { _, _ ->
                 if (link === current) host.configure(AlarmOptions(delays[delay.selectedItemPosition],
                     signal.selectedItemPosition != 2, signal.selectedItemPosition != 1, battery.isChecked, recovered.isChecked))
-            }.show()
-    }
-
-    private fun code(key: String) {
-        text(fingerprint(key), 20, mint).typeface = Typeface.MONOSPACE
-    }
-
-    private fun showQr(payload: String) {
-        val matrix = QRCodeWriter().encode(payload, BarcodeFormat.QR_CODE, 600, 600)
-        val pixels = IntArray(600 * 600) { if (matrix[it % 600, it / 600]) Color.BLACK else Color.WHITE }
-        val bitmap = Bitmap.createBitmap(pixels, 600, 600, Bitmap.Config.RGB_565)
-        body.addView(ImageView(this).apply {
-            setImageBitmap(bitmap)
-            contentDescription = "Private subscriber invitation"
-            adjustViewBounds = true
-            maxHeight = dp(310)
-        }, LinearLayout.LayoutParams(-1, -2).also { it.topMargin = dp(16) })
+            })
     }
 
     private fun idle(config: Config) = service?.starting == false && link == null &&
@@ -754,11 +936,14 @@ class StandbyActivity : Activity() {
                 // Permission dialogs can outlive a pending code.
                 if (scan == null && store.read() != config) return render()
                 val id = identity ?: localIdentity().also { identity = it }
+                pairing = config.role == SUB && scan != null
                 host.start(config, scan?.ticket.orEmpty(), id, microphone = microphone, camera = camera)
             }
             scan = null
+            allowVideo = false
             note = ""
         } catch (_: Exception) {
+            pairingStart = false
             note = "Unable to start. Check the device key and server name."
         }
         render()
@@ -774,8 +959,9 @@ class StandbyActivity : Activity() {
                 Build.VERSION.SDK_INT >= 37 && permissions[it] == Manifest.permission.ACCESS_LOCAL_NETWORK }) {
             connect(config, withMicrophone, withCamera)
         } else {
-            note = if (withCamera) "Allow camera, microphone and notifications for video. Choose Start monitor for audio only."
-                else if (withMicrophone) "Allow microphone and notifications to start monitoring. Standby needs no microphone."
+            allowVideo = false
+            note = if (withCamera) "Camera permission is needed for video. Start again for audio only."
+                else if (withMicrophone) "Allow microphone and notifications to start monitoring. Test connection keeps the microphone off."
                 else "Allow notifications to see the connection status and stop it from the notification."
             render()
         }
@@ -811,4 +997,18 @@ class StandbyActivity : Activity() {
         render()
     }
 
+}
+
+private val SoundMode.label get() = when (this) {
+    SoundMode.AUTO -> "Listen on sound"
+    SoundMode.LIVE -> "Live audio"
+    SoundMode.NOTIFY -> "Alerts only"
+    SoundMode.IDLE -> "Audio off"
+}
+
+private val SoundMode.icon get() = when (this) {
+    SoundMode.AUTO -> R.drawable.ic_audio_lines
+    SoundMode.LIVE -> R.drawable.ic_headphones
+    SoundMode.NOTIFY -> R.drawable.ic_bell
+    SoundMode.IDLE -> R.drawable.ic_volume_x
 }
