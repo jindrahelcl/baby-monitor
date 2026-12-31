@@ -40,7 +40,8 @@ internal class LossWatch {
     val testRinging get() = testing && ringing
 
     fun configure(value: AlarmOptions) {
-        if (!armed && !testing) options = value
+        // Editing a healthy session must not reset its last verified reply.
+        if (failure == null && !testing) options = value
     }
 
     fun arm(proof: Long, microphone: Boolean) {
@@ -121,11 +122,11 @@ internal class LossWatch {
     fun summary(): String = when {
         testRinging -> "Test alarm"
         testing -> "Test scheduled · Lock the phone now"
-        !armed -> "Loss alarm off"
+        !armed -> "Connection alarm off"
         ringing -> "Alarm · " + failure!!.label
         acknowledged -> failure!!.label + " · Silenced until recovery"
-        failure != null -> failure!!.label + " · Alarm armed"
-        recovered -> "Recovered · Alarm armed"
-        else -> "Loss alarm armed · " + options.delay + " s"
+        failure != null -> failure!!.label + " · Alarm on"
+        recovered -> "Connection restored · Alarm on"
+        else -> "Connection alarm on · " + options.delay + " s"
     }
 }

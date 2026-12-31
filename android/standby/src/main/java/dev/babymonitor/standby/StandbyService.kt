@@ -117,6 +117,7 @@ class StandbyService : Service() {
         nextCheck = 0L
         screenOffProofs = 0
         pending = Link(config, ticket, id, store, ::publish, ::finish, transport,
+            listenerDefaults = config.role == SUB,
             wifi = if (ticket.isEmpty() && store.read() == config && transport === client)
                 WifiPath.create(this, config, id, store) else null,
             proof = { if (!power.isInteractive) screenOffProofs++ },
@@ -159,7 +160,7 @@ class StandbyService : Service() {
         link = next
         try {
             notifications.createNotificationChannel(
-                NotificationChannel(CHANNEL, "Standby", NotificationManager.IMPORTANCE_LOW).apply {
+                NotificationChannel(CHANNEL, "Baby Monitor", NotificationManager.IMPORTANCE_LOW).apply {
                     setSound(null, null)
                     enableVibration(false)
                     setShowBadge(false)
@@ -260,7 +261,7 @@ class StandbyService : Service() {
     internal fun configure(options: AlarmOptions) {
         val current = link ?: return
         if (current.config.role != SUB) return
-        if (current.watch.armed || current.watch.testing) return
+        if (current.watch.failure != null || current.watch.testing) return
         current.watch.configure(options)
         store.alarm = options
         nextCheck = 0L
@@ -335,8 +336,8 @@ class StandbyService : Service() {
             .setContentTitle(when {
                 link?.camera != null -> "Baby Monitor · Microphone and video"
                 link?.audio?.input != null -> "Baby Monitor · Microphone"
-                link?.config?.role == SUB -> "Baby Monitor · Subscriber"
-                else -> "Baby Monitor · Standby"
+                link?.config?.role == SUB -> "Baby Monitor · Listener"
+                else -> "Baby Monitor · Connection test"
             })
             .setContentText(status)
             .setStyle(NotificationCompat.BigTextStyle().bigText(status))

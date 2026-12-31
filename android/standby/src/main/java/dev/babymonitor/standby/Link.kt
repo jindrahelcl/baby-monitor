@@ -57,7 +57,8 @@ internal class Link(
     private val unusedSetup: (Scan) -> Unit = {},
     val camera: VideoInput? = null,
     private val supply: (() -> String)? = null,
-    private val wifi: DirectNetwork? = null
+    private val wifi: DirectNetwork? = null,
+    private var listenerDefaults: Boolean = false
 ) : WebSocketListener() {
     private val isMonitor = config.role == MONITOR
     private val forwarding = BooleanArray(2)
@@ -437,8 +438,31 @@ internal class Link(
         }
     }
 
+    // A held button is a temporary request, never a saved playback preference.
+    // Drop it even if the socket goes away before Android delivers ACTION_UP.
+    private var beforePreview: SoundMode? = null
+    val previewing get() = beforePreview != null
+    val selectedMode get() = beforePreview ?: audio.mode
+
+    fun preview(pressed: Boolean) {
+        if (pressed == previewing || pressed && audio.mode == SoundMode.LIVE) return
+        changeAudio {
+            if (pressed) {
+                beforePreview = audio.mode
+                audio.select(SoundMode.LIVE)
+            } else restoreMode()
+        }
+    }
+
+    private fun restoreMode() {
+        val mode = beforePreview ?: return
+        beforePreview = null
+        audio.select(mode)
+    }
+
     fun toggleListening() = select(if (audio.listening) SoundMode.IDLE else SoundMode.LIVE)
     fun select(mode: SoundMode) = changeAudio {
+        beforePreview = null
         audio.select(mode)
         store.lastMode = mode
     }
@@ -723,6 +747,14 @@ internal class Link(
                 lastProof = SystemClock.elapsedRealtime()
                 connected = true
                 answered = n
+                // Only an explicit Connect sets this flag. Wait for the first
+                // verified reply, then use the existing media grant handshake.
+                // Retries keep the listener's chosen mode and alarm state.
+                if (listenerDefaults) {
+                    listenerDefaults = false
+                    watch.arm(lastProof, audio.available)
+                    if (audio.controls) audio.select(SoundMode.AUTO)
+                }
                 sampleAlarm()
                 status = "Monitor authenticated"
                 mayRetry = binding != null
@@ -889,7 +921,10 @@ internal class Link(
         }
         if (hasDirect) pump?.sync() else pump?.reset()
         multi = false
-        if (!isMonitor) audio.reset()
+        if (!isMonitor) {
+            restoreMode()
+            audio.reset()
+        }
         main.removeCallbacksAndMessages(null)
         clearInvite()
         ticket = ""

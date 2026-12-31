@@ -460,15 +460,19 @@ class StandbyServiceTest {
         fun reply(request: String): String {
             val probe = socket.sent.last()
             assertEquals(request, probe.getString("sound"))
-            assertEquals("", probe.getString("listen"))
+            val listen = probe.getString("listen")
+            assertEquals(request == "auto,0", listen.isNotEmpty())
             val n = probe.getString("nonce")
             val permit = nonce()
             val report = "-35,400,10,0,0,0,-96"
             socket.receive("reply", "nonce" to n, "permit" to permit, "mic" to "ok", "source" to "",
-                "sound" to report, "signature" to owner.sign("reply", channel, n, "", "ok", permit, "", request, report))
+                "sound" to report, "signature" to owner.sign("reply", channel, n, listen, "ok", permit, "", request, report))
             return n
         }
+        assertFalse(link.watch.armed)
         reply("idle,0")
+        assertTrue(link.watch.armed)
+        reply("auto,0")
         link.select(SoundMode.NOTIFY)
         val n = reply("notify,0")
         shadowOf(service.getSystemService(PowerManager::class.java)!!).setIsInteractive(false)
@@ -498,7 +502,7 @@ class StandbyServiceTest {
         val alarm = Alarm()
         val link = subscriberService(service, alarm)
         val main = shadowOf(Looper.getMainLooper())
-        assertTrue(link.armAlarm())
+        assertTrue(link.watch.armed)
         shadowOf(service.getSystemService(PowerManager::class.java)!!).setIsInteractive(false)
         sockets.last().drop()
         main.idleFor(Duration.ofSeconds(14))
@@ -543,7 +547,7 @@ class StandbyServiceTest {
         val alarm = Alarm()
         val link = subscriberService(service, alarm)
         service.configure(AlarmOptions(recovery = true))
-        assertTrue(link.armAlarm())
+        assertTrue(link.watch.armed)
         val clock = shadowOf(Looper.getMainLooper())
         shadowOf(service.getSystemService(PowerManager::class.java)!!).setIsInteractive(false)
         alarm.checkResult = "DND · Total silence"
@@ -569,7 +573,7 @@ class StandbyServiceTest {
         val controller = Robolectric.buildService(StandbyService::class.java).create()
         val alarm = Alarm()
         val link = subscriberService(controller.get(), alarm)
-        assertTrue(link.armAlarm())
+        assertTrue(link.watch.armed)
         sockets.single().receive("ended")
         assertTrue(link.terminal)
         shadowOf(Looper.getMainLooper()).idleFor(Duration.ofSeconds(15))
@@ -626,6 +630,7 @@ class StandbyServiceTest {
         val alarm = Alarm()
         val link = subscriberService(service, alarm)
         val main = shadowOf(Looper.getMainLooper())
+        service.disarm()
         service.testAlarm()
         main.idleFor(Duration.ofSeconds(4))
         assertEquals(0, alarm.pulses)

@@ -117,8 +117,34 @@ class DirectWifiTest {
     private var ended = ""
     private fun host() = Link(hostConfig, "", monitor, store, {}, {}, unreachable,
         input = mic, supply = { "75,1" }, wifi = room).apply { start() }
-    private fun subscriber() = Link(subConfig, "", listener, other, {}, { ended = it },
-        unreachable, output = speaker, wifi = room.listener(listener)).apply { start() }
+    private fun subscriber(defaults: Boolean = false) = Link(subConfig, "", listener, other, {}, { ended = it },
+        unreachable, output = speaker, wifi = room.listener(listener), listenerDefaults = defaults).apply { start() }
+
+    @Test fun connectWaitsForProofAndHoldingDoesNotReplaceTheSelectedMode() {
+        val owner = host()
+        val sub = subscriber(defaults = true)
+        until { sub.connected && owner.audio.mode == SoundMode.AUTO }
+        assertTrue(sub.watch.armed)
+        assertFalse(mic.forwarding || sub.watching)
+        for (mode in listOf(SoundMode.AUTO, SoundMode.NOTIFY, SoundMode.IDLE)) {
+            sub.select(mode)
+            sub.preview(true)
+            until { mic.forwarding && owner.audio.mode == SoundMode.LIVE }
+            assertEquals(mode, sub.selectedMode)
+            sub.preview(false)
+            until { !mic.forwarding && owner.audio.mode == mode }
+            assertEquals(mode, sub.audio.mode)
+        }
+        sub.watch.reset()
+        sub.preview(true)
+        until { mic.forwarding }
+        room.last!!.close()
+        until { sub.reconnects > 0 && sub.connected && !mic.forwarding }
+        assertFalse(sub.previewing || sub.watch.armed || sub.audio.listening)
+        assertEquals(SoundMode.IDLE, sub.audio.mode)
+        sub.stop()
+        owner.stop()
+    }
 
     private fun until(done: () -> Boolean) {
         repeat(180) {
