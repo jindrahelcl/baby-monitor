@@ -25,6 +25,8 @@ Stop the session. For an installation using the supplied nginx template, run `gi
 
 For the v0.9.3 pairing change on an existing v0.9 installation, `git pull && sudo make server web` is sufficient. Install the APK over the existing monitor app and refresh browser tabs. The relay keeps the original two approvals in place and adds a table for further devices on startup. Older monitors see their original pairings. Resetting the monitor clears every approval. See the [overnight checks](../README.md#try-the-overnight-checks) and [two-receiver test](../README.md#check-the-camera-and-both-receivers).
 
+For v0.9.4 white noise controls, stop monitoring and run `git pull && sudo make server web` on an existing v0.9 Pi. Install the update over both Android apps and refresh browser listeners. Existing approvals still work. The monitor can play white noise locally without a relay update.
+
 ## Stage an Android update
 
 The first upgrade to v0.9 uses the existing APK installation method. Later, place a trusted release APK or single-APK ZIP on the Pi. From the checkout, pass its path to the update command.

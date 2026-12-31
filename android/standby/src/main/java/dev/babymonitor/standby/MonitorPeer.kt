@@ -21,6 +21,7 @@ internal class MonitorPeer(val slot: Int, val audio: LiveAudio) {
     val camera = VideoSender()
     var video = false
     var power = false
+    var noise = false
     var requestedVideo = false
     var proofAt = 0L
 
@@ -34,6 +35,7 @@ internal class MonitorPeer(val slot: Int, val audio: LiveAudio) {
         answered = ""
         video = false
         power = false
+        noise = false
         requestedVideo = false
         audio.reset()
         camera.reset()

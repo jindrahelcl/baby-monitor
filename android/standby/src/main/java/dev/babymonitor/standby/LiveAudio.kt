@@ -155,7 +155,8 @@ internal class LiveAudio(val input: Input?, private val output: Output) {
     fun shareOptions(value: SoundOptions) = detector.configure(value)
 
     fun respond(msg: JSONObject, trusted: String, id: Identity, session: String, n: String,
-                video: VideoSender? = null, camera: String = "idle", power: String? = null): Array<Pair<String, String>> {
+                video: VideoSender? = null, camera: String = "idle", power: String? = null,
+                noise: WhiteNoise? = null): Array<Pair<String, String>> {
         val mic = checkNotNull(input)
         val token = msg.getString("permit")
         val listen = msg.getString("listen")
@@ -164,9 +165,14 @@ internal class LiveAudio(val input: Input?, private val output: Output) {
         val extra = if (controls) arrayOf(request.wire()) else emptyArray()
         val watch = if (video != null) msg.getString("watch") else ""
         val viewing = if (video != null) arrayOf(watch) else emptyArray()
-        Identity.verify(trusted, msg.getString("signature"), "probe", session, n, token, listen, *extra, *viewing)
+        val command = if (noise == null) emptyArray() else arrayOf(msg.getString("noise"))
+        Identity.verify(trusted, msg.getString("signature"), "probe", session, n, token, listen, *extra, *viewing, *command)
         val now = SystemClock.elapsedRealtime()
         val fresh = permit.isNotEmpty() && token == permit && now - issued in 0 until LEASE_MS
+        val change = command.singleOrNull()?.takeIf { it.isNotEmpty() }?.let {
+            require(controls && token.isNotEmpty() && token == permit)
+            NoiseCommand.read(it)
+        }
         if (controls) {
             require(request.mode.audio == listen.isNotEmpty())
             require(request == SoundRequest() || token == permit && permit.isNotEmpty())
@@ -194,7 +200,10 @@ internal class LiveAudio(val input: Input?, private val output: Output) {
         val picture = video?.grant(watch, fresh, camera, session, n)
         val videoProof = if (picture == null) emptyArray() else arrayOf(watch, picture.first, picture.second)
         val battery = if (power == null) emptyArray() else arrayOf(power)
-        val signature = id.sign("reply", session, n, listen, state, permit, source, *signed, *videoProof, *battery)
+        if (fresh && change != null) noise?.change(change)
+        val status = noise?.state?.wire()
+        val speaker = if (status == null) emptyArray() else arrayOf(command[0], status)
+        val signature = id.sign("reply", session, n, listen, state, permit, source, *signed, *videoProof, *battery, *speaker)
         issued = SystemClock.elapsedRealtime()
         nextMeter = issued + 500
         progress = 0
@@ -202,8 +211,9 @@ internal class LiveAudio(val input: Input?, private val output: Output) {
         val fields = if (controls) arrayOf("sound" to reported.wire()) else emptyArray()
         val image = if (picture == null) emptyArray() else arrayOf("camera" to picture.first, "image" to picture.second)
         val supply = if (power == null) emptyArray() else arrayOf("power" to power)
+        val playback = if (status == null) emptyArray() else arrayOf("noise" to status)
         return arrayOf("signature" to signature, "mic" to state, "permit" to permit, "source" to source,
-            *fields, *image, *supply)
+            *fields, *image, *supply, *playback)
     }
 
     fun capture(pcm: ShortArray, at: Long): ByteArray? {
@@ -256,7 +266,8 @@ internal class LiveAudio(val input: Input?, private val output: Output) {
         choice = choice.copy(meter = meter, apply = value ?: choice.apply)
     }
 
-    fun request(id: Identity, session: String, n: String, video: VideoReceiver? = null): Array<Pair<String, String>> {
+    fun request(id: Identity, session: String, n: String, video: VideoReceiver? = null,
+                noise: String? = null): Array<Pair<String, String>> {
         requested = if (permit.isEmpty()) "" else listener?.public.orEmpty()
         sentRequest = if (permit.isEmpty()) SoundRequest() else choice
         val fields = if (controls) arrayOf("sound" to sentRequest.wire()) else emptyArray()
@@ -264,8 +275,11 @@ internal class LiveAudio(val input: Input?, private val output: Output) {
         val watch = video?.request(permit.isNotEmpty())
         val viewing = if (watch != null) arrayOf(watch) else emptyArray()
         val camera = if (watch != null) arrayOf("watch" to watch) else emptyArray()
-        return arrayOf("signature" to id.sign("probe", session, n, permit, requested, *signed, *viewing),
-            "permit" to permit, "listen" to requested, *fields, *camera)
+        require(noise.isNullOrEmpty() || controls && permit.isNotEmpty())
+        val speaker = if (noise == null) emptyArray() else arrayOf(noise)
+        val playback = if (noise == null) emptyArray() else arrayOf("noise" to noise)
+        return arrayOf("signature" to id.sign("probe", session, n, permit, requested, *signed, *viewing, *speaker),
+            "permit" to permit, "listen" to requested, *fields, *camera, *playback)
     }
 
     private fun receiveReport(value: SoundReport) {
@@ -293,7 +307,7 @@ internal class LiveAudio(val input: Input?, private val output: Output) {
     }
 
     fun accept(msg: JSONObject, owner: String, session: String, n: String, sent: Long,
-               video: VideoReceiver? = null, power: Boolean = false) {
+               video: VideoReceiver? = null, power: Boolean = false, noise: String? = null) {
         val next = checkedNonce(msg.getString("permit"))
         val state = msg.getString("mic")
         val source = msg.getString("source")
@@ -301,8 +315,9 @@ internal class LiveAudio(val input: Input?, private val output: Output) {
         val extra = if (controls) arrayOf(sentRequest.wire(), msg.getString("sound")) else emptyArray()
         val videoProof = video?.signed(msg) ?: emptyArray()
         val battery = if (power) arrayOf(msg.getString("power")) else emptyArray()
+        val speaker = if (noise == null) emptyArray() else arrayOf(noise, msg.getString("noise"))
         Identity.verify(owner, msg.getString("signature"), "reply", session, n, requested, state, next, source,
-            *extra, *videoProof, *battery)
+            *extra, *videoProof, *battery, *speaker)
         video?.accept(msg, session, n, sent)
         permit = next
         remote = state

@@ -8,6 +8,7 @@ import android.media.AudioManager
 import android.media.AudioRecord
 import android.media.AudioTrack
 import android.media.MediaRecorder
+import android.media.audiofx.AcousticEchoCanceler
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
@@ -44,6 +45,7 @@ internal interface Input {
 
 /** Created only by the local Start monitor button. Never opened by a network callback. */
 internal class LocalMic(context: Context) : Input {
+    @Volatile var reduceEcho = false
     private val audio = context.getSystemService(AudioManager::class.java)
     private val main = Handler(Looper.getMainLooper())
     private val pending = AtomicInteger()
@@ -66,6 +68,14 @@ internal class LocalMic(context: Context) : Input {
         thread(name = "monitor-input") {
             val pcm = ShortArray(FRAME_SAMPLES)
             var capture: AudioRecord? = null
+            var echo: AcousticEchoCanceler? = null
+            var echoRequested = false
+            var originallyEnabled = false
+            fun releaseEcho() {
+                runCatching { echo?.enabled = originallyEnabled }
+                runCatching { echo?.release() }
+                echo = null
+            }
             try {
                 val mono = AudioFormat.CHANNEL_IN_MONO
                 val format = AudioFormat.ENCODING_PCM_16BIT
@@ -80,6 +90,18 @@ internal class LocalMic(context: Context) : Input {
                 var filled = 0
                 var checkPolicyAt = 0L
                 while (!closed) {
+                    // Best effort only. Never mute samples or raise the alert
+                    // threshold to hide speaker output on unsupported phones.
+                    val wanted = reduceEcho
+                    if (wanted != echoRequested) {
+                        echoRequested = wanted
+                        if (!wanted) releaseEcho()
+                        else runCatching {
+                            echo = AcousticEchoCanceler.create(mic.audioSessionId)
+                            originallyEnabled = echo?.enabled == true
+                            echo?.enabled = true
+                        }
+                    }
                     val count = mic.read(pcm, filled, pcm.size - filled, AudioRecord.READ_NON_BLOCKING)
                     check(count >= 0)
                     if (count == 0) { Thread.sleep(8); continue }
@@ -119,6 +141,7 @@ internal class LocalMic(context: Context) : Input {
                 state = "error"
             } finally {
                 pcm.fill(0)
+                releaseEcho()
                 capture?.release()
             }
         }

@@ -120,6 +120,30 @@ class DirectWifiTest {
     private fun subscriber(defaults: Boolean = false) = Link(subConfig, "", listener, other, {}, { ended = it },
         unreachable, output = speaker, wifi = room.listener(listener), listenerDefaults = defaults).apply { start() }
 
+    @Test fun sharedSpeakerFollowsTheMonitorAndNeverStartsListening() {
+        val speaker = TestNoise()
+        val owner = Link(hostConfig, "", monitor, store, {}, {}, unreachable,
+            input = mic, supply = { "75,1" }, wifi = room, noise = WhiteNoise(speaker) {}).apply { start() }
+        val sub = subscriber()
+        until { sub.connected }
+        assertEquals(NoiseState(), sub.noiseState)
+        assertTrue(sub.setNoise(NoiseCommand(0, 25, 15)))
+        until { sub.noiseState?.playing == true }
+        assertEquals(25, speaker.level)
+        assertFalse(mic.forwarding)
+        assertTrue(owner.setNoise(NoiseCommand(1, 0, 0)))
+        assertTrue(sub.setNoise(NoiseCommand(1, 45, 0)))
+        until { sub.noiseState?.revision == 2L }
+        assertFalse(sub.noiseState!!.playing)
+        assertEquals(0, speaker.level)
+        assertTrue(sub.setNoise(NoiseCommand(2, 20, 30)))
+        until { sub.noiseState?.playing == true }
+        sub.stop()
+        assertEquals(20, speaker.level)
+        owner.interrupted()
+        assertEquals(0, speaker.level)
+    }
+
     @Test fun connectWaitsForProofAndHoldingDoesNotReplaceTheSelectedMode() {
         val owner = host()
         val sub = subscriber(defaults = true)

@@ -60,9 +60,11 @@ internal class Link(
     private val supply: (() -> String)? = null,
     private val wifi: DirectNetwork? = null,
     private var listenerDefaults: Boolean = false,
-    val pairingSession: Boolean = false
+    val pairingSession: Boolean = false,
+    private val noise: WhiteNoise? = null
 ) : WebSocketListener() {
     private val isMonitor = config.role == MONITOR
+    init { require(noise == null || isMonitor && input != null && !pairingSession) }
     private val forwarding = BooleanArray(2)
     val audio = LiveAudio(input?.let { MicTap(it, forwarding, 0) }, output)
     private val peers = if (isMonitor) listOf(MonitorPeer(0, audio),
@@ -146,6 +148,13 @@ internal class Link(
     }.orEmpty()
     val report = SessionReport()
     private var reportsPower = false
+    private var reportsNoise = false
+    private var remoteNoise: NoiseState? = null
+    private var queuedNoise: NoiseCommand? = null
+    private var queuedAt = 0L
+    private var sentNoise: String? = null
+    val noiseState get() = noise?.state ?: remoteNoise
+    val changingNoise get() = queuedNoise != null || !sentNoise.isNullOrEmpty()
     var power: MonitorPower? = null
         private set
     val powerLabel get() = if (!reportsPower || !connected || SystemClock.elapsedRealtime() - lastProof >= LEASE_MS) ""
@@ -355,6 +364,7 @@ internal class Link(
             p.release = RELAY_RELEASE
             p.audio.joined(audio.input != null, audio.input != null)
             p.power = supply != null && p.audio.controls
+            p.noise = noise != null && p.audio.controls
             p.video = pump != null && p.audio.controls
             val order = (++localOrder).toString()
             val fields = mutableListOf("key" to id.key, "session" to p.localSession, "run" to runId,
@@ -362,12 +372,16 @@ internal class Link(
                 "peerRelease" to RELAY_RELEASE)
             if (p.audio.controls) fields.addAll(listOf("audio" to AUDIO, "sound" to SOUND))
             if (p.power) fields.add("power" to POWER)
+            if (p.noise) fields.add("noise" to NOISE)
             if (p.video) fields.add("video" to VIDEO)
             channel.start({ text ->
                 if (p.direct === channel) try {
                     val msg = JSONObject(text)
                     require(msg.getString("type") == "probe" && approved(channel.key))
                     val first = p.answered.isEmpty()
+                    // Direct connections have no relay to negotiate features.
+                    // Older listeners omit this field on their first probe.
+                    if (first && !msg.has("noise")) p.noise = false
                     answer(p, msg)
                     if (first) update() else publishAudio()
                 } catch (_: Exception) { dropLocal(p) }
@@ -407,7 +421,8 @@ internal class Link(
         return false
     }
 
-    private fun mediaDescription() = audio.describe() + videoStatus + powerLabel + peers.joinToString { it.summary() }
+    private fun mediaDescription() = audio.describe() + videoStatus + powerLabel + noiseState?.wire() +
+        changingNoise + peers.joinToString { it.summary() }
 
     private fun publishAudio() {
         val current = mediaDescription()
@@ -526,6 +541,21 @@ internal class Link(
         if (audio.controls) changeAudio { audio.settings(meter, options) }
     }
 
+    fun setNoise(command: NoiseCommand): Boolean {
+        if (!running || changingNoise || noiseState?.revision != command.revision) return false
+        if (isMonitor) {
+            noise?.change(command)
+        } else {
+            val now = SystemClock.elapsedRealtime()
+            if (!reportsNoise || !connected || now - lastProof !in 0 until LEASE_MS) return false
+            changeAudio {
+                queuedAt = now
+                queuedNoise = command
+            }
+        }
+        return true
+    }
+
     private fun changeAudio(change: () -> Unit) {
         if (isMonitor || !connected || !audio.available) return
         try {
@@ -581,8 +611,9 @@ internal class Link(
             val video = if (!isMonitor || camera != null) arrayOf("video" to VIDEO) else emptyArray()
             val battery = if (!isMonitor || supply != null && audio.input != null)
                 arrayOf("power" to POWER) else emptyArray()
+            val speaker = if (!isMonitor || noise != null) arrayOf("noise" to NOISE) else emptyArray()
             if (!send("auth", "protocol" to "1", "roster" to "1", "release" to RELAY_RELEASE, "role" to config.role, "key" to id.key, "ticket" to credential,
-                "signature" to id.sign("auth", config.role, n, credential), *continuity, *media, *slots, *video, *battery)) return
+                "signature" to id.sign("auth", config.role, n, credential), *continuity, *media, *slots, *video, *battery, *speaker)) return
             status = "Verifying device…"
             return
         }
@@ -714,6 +745,7 @@ internal class Link(
                 p.release = release(msg, "peerRelease")
                 p.audio.joined(audio.input != null && msg.optString("audio") == AUDIO, msg.optString("sound") == SOUND)
                 p.power = supply != null && p.audio.controls && msg.optString("power") == POWER
+                p.noise = noise != null && p.audio.controls && msg.optString("noise") == NOISE
                 p.video = multi && pump != null && p.audio.controls && msg.optString("video") == VIDEO
                 connected = true
                 status = "Verifying subscriber…"
@@ -767,7 +799,8 @@ internal class Link(
         val session = p.localSession.ifEmpty { this.session }
         val options = p.audio.options
         val reply = if (p.audio.available) p.audio.respond(msg, p.key, id, session, n,
-            if (p.video) p.camera else null, pump?.state ?: "idle", if (p.power) supply?.invoke() else null)
+            if (p.video) p.camera else null, pump?.state ?: "idle", if (p.power) supply?.invoke() else null,
+            noise.takeIf { p.noise })
         else {
             Identity.verify(p.key, msg.getString("signature"), "probe", session, n)
             arrayOf("signature" to id.sign("reply", session, n))
@@ -825,6 +858,7 @@ internal class Link(
                 monitorRelease = release(msg, "peerRelease")
                 audio.joined(enabled, sound)
                 reportsPower = enabled && sound && msg.optString("power") == POWER
+                reportsNoise = enabled && sound && msg.optString("noise") == NOISE
                 receiver.joined(enabled && sound && msg.optString("video") == VIDEO)
                 inviteExpiry = 0L
                 status = "Verifying monitor…"
@@ -836,9 +870,11 @@ internal class Link(
                 val before = audio.options
                 val applying = audio.applying
                 if (audio.available) audio.accept(msg, config.owner, session, n, lastProbe,
-                    receiver.takeIf { videoAvailable }, reportsPower)
+                    receiver.takeIf { videoAvailable }, reportsPower, sentNoise)
                 else Identity.verify(config.owner, msg.getString("signature"), "reply", session, n)
                 if (SystemClock.elapsedRealtime() - lastProbe >= LEASE_MS) return lost("Late monitor reply.")
+                if (reportsNoise) remoteNoise = NoiseState.read(msg.getString("noise"))
+                sentNoise = null
                 proof()
                 if (reportsPower) {
                     power = MonitorPower.read(msg.getString("power"))
@@ -863,7 +899,7 @@ internal class Link(
                 mayRetry = binding != null
                 delaySeconds = 1
                 if (applying || before != audio.options) update()
-                if (audio.available && (audio.changed || videoAvailable && receiver.changed)) probe()
+                if (audio.available && (queuedNoise != null || audio.changed || videoAvailable && receiver.changed)) probe()
             }
             "sound" -> {
                 check(connected)
@@ -892,7 +928,11 @@ internal class Link(
     private fun probe() {
         pendingNonce = nonce()
         lastProbe = SystemClock.elapsedRealtime()
-        val parts = if (audio.available) audio.request(id, session, pendingNonce, receiver.takeIf { videoAvailable })
+        sentNoise = if (reportsNoise) queuedNoise?.takeIf {
+            lastProbe - queuedAt in 0 until LEASE_MS && it.revision == remoteNoise?.revision
+        }?.wire().orEmpty() else null
+        queuedNoise = null
+        val parts = if (audio.available) audio.request(id, session, pendingNonce, receiver.takeIf { videoAvailable }, sentNoise)
             else arrayOf("signature" to id.sign("probe", session, pendingNonce))
         send("probe", "nonce" to pendingNonce, *parts)
     }
@@ -1007,10 +1047,15 @@ internal class Link(
     // A system shutdown is an interruption. Only a local Stop can sign
     // an intentional end that permits a subscriber to silence its alarm.
     fun interrupted() {
-        if (!running) return
+        if (!running) {
+            audio.close()
+            noise?.close()
+            return
+        }
         running = false
         mayRetry = false
         detach(abort = true)
+        noise?.close()
         audio.close()
         receiver.reset(true)
         watch.reset()
@@ -1041,6 +1086,10 @@ internal class Link(
             direct = null
         }
         reportsPower = false
+        reportsNoise = false
+        remoteNoise = null
+        sentNoise = null
+        queuedNoise = null
         power = null
         receiver.reset(false)
         peers.forEach {
@@ -1118,6 +1167,7 @@ internal class Link(
         if (!running) return
         mayRetry = false
         detach()
+        noise?.close()
         audio.close()
         receiver.reset(true)
         if (!deliberate && !isMonitor && watch.armed) {

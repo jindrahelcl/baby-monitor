@@ -2,7 +2,7 @@
 
 A personal Android baby monitor with a browser subscriber and self-hosted Raspberry Pi backend. See the [development plan](docs/development-plan.md) for milestones and privacy requirements.
 
-## Lakeside · Android v0.9.3
+## Lakeside · Android v0.9.4
 
 The Pi registers one Android phone as the bedroom monitor. You can save as many listeners as you need. **Two can connect at once**, including direct Wi-Fi and Pi connections combined. Each listener controls its own sound, video and connection alarm. They share sound detection settings.
 
@@ -22,9 +22,17 @@ The browser starts with audio, video and the connection alarm off. Use its own c
 
 Any sustained sound can trigger the detector. It cannot identify crying. **This is a test build. Do not rely on it to supervise a child.**
 
+### White noise
+
+After **Start monitoring**, tap **White noise** on the bedroom phone, a connected listening phone or the browser. Choose a volume and **15 minutes**, **30 minutes**, **1 hour** or **No timer**. Tap **Start white noise**. The first setting is 20% for 30 minutes. This changes only the white noise level. The bedroom phone's media volume also affects how loud it sounds.
+
+The bedroom phone generates the sound locally. Everyone sees the same settings. Changing just the volume keeps the original timer. Disconnecting a listener or losing Wi-Fi leaves playback running. **Stop white noise** ends only the sound. **Stop monitoring** ends both. A new session always starts silent.
+
+Start low. Check **Listen on sound** in a quiet room and again while speaking. The phone can pick up its own speaker even with echo cancellation. If it triggers continuously or makes other sounds difficult to hear, lower the white noise level or stop it. The detector threshold and alarm settings stay unchanged.
+
 ### Direct Wi-Fi between paired Android phones
 
-Install v0.9.3 **over** the installed app. You can update one phone at a time. Both phones need at least v0.9.1 for direct Wi-Fi. Keep the existing pairing. Allow local network access if Android asks. Tap **Start monitoring** on one phone and **Connect** on the other.
+Install v0.9.4 **over** the installed app. You can update one phone at a time. Both phones need at least v0.9.1 for direct Wi-Fi. Keep the existing pairing. Allow local network access if Android asks. Tap **Start monitoring** on one phone and **Connect** on the other.
 
 - **Direct Wi-Fi** means this listener exchanges sound, video and status with the monitor over the local network. Once paired, the phones can start and reconnect with the Pi and internet offline. The monitor still tries to reach the Pi so a browser or another remote listener can join.
 - **Via Pi** means the app used the usual connection. This is expected on separate networks, with an older app, or when Wi-Fi blocks communication between devices. The app checks Wi-Fi on a new connection and during retries. A working Pi session stays on the Pi until the next connection.
@@ -34,13 +42,13 @@ For a short offline check, turn off both phones’ mobile data and use Wi-Fi wit
 
 ### Update an existing installation
 
-To pair a third device, update the Pi and the bedroom phone. Stop monitoring first. For an existing v0.9 installation, run this from the Pi checkout. The command keeps your nginx configuration and pairings.
+For white noise control via the Pi or to pair a third device, update the Pi and the bedroom phone. Stop monitoring first. For an existing v0.9 installation, run this from the Pi checkout. The command keeps your nginx configuration and pairings.
 
 ```sh
 git pull && sudo make server web
 ```
 
-Install v0.9.3 over the existing monitor app and refresh any browser listeners. An older listener can still connect. Update a new listener to v0.9.3 if you want to pair it while two others are connected. See the [deployment instructions](deploy/README.md) for older installations.
+Install v0.9.4 over the existing app on both phones and refresh any browser listeners. An older listener can still connect without white noise controls. Local playback needs only the new bedroom app. Direct Wi-Fi control works with two updated phones even before the Pi is updated. See the [deployment instructions](deploy/README.md) for older installations.
 
 For just the browser redesign on a working v0.9 installation, run `git pull && sudo make web` in the Pi checkout. Reload the browser between sessions. The Android app, Pi service and pairings stay as they are.
 
@@ -98,7 +106,7 @@ Use **Settings → Test connection** to check the connection and loss alarm with
 - **Browser receiver.** Under **Connection loss alarm**, choose a delay and tap **Test & turn on**. Check that you hear both tones and the status changes to **On**. **Silence this alarm** quiets the current interruption. **Turn off alarm** disables further warnings on this connection. A suspended page, sleeping device, muted tab or blocked audio can prevent alerts. If **Enable alarm sound** appears, use it to resume playback. Closing or refreshing the tab ends the alarm.
 - **Power and recovery.** With v0.8 or later on all devices, a monitor using its microphone reports its battery level and charger status. By default an armed receiver alerts once when the monitor is unplugged or its unplugged battery reaches 20% or less. A single short cue after a loss alarm clears is optional and starts off. Change these options before arming.
 
-Audio and video use encrypted blocks and travel only while requested. This version makes no recordings. Opening **Sound settings** requests level readings. On a relayed connection the Pi can see those readings, settings and event timing. Closing the panel stops the readings.
+Audio and video use encrypted blocks and travel only while requested. This version makes no recordings. Opening **Sound settings** requests level readings. On a relayed connection the Pi can see those readings, settings, event timing and white noise controls. Closing the panel stops the readings.
 
 ### First enrollment and pairing
 

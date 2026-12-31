@@ -377,6 +377,7 @@ class PairingTest {
         assertEquals(first.key, subStore.read()!!.owner)
         assertEquals("", owner.versionNotice)
         assertEquals("", sub.versionNotice)
+        assertNull(sub.noiseState)
         val apk = java.io.File.createTempFile("update", ".part")
         try {
             assertTrue(AppUpdate.download(updates, updateHost, second, apk))
@@ -405,7 +406,9 @@ class PairingTest {
             override fun play(samples: ShortArray) = heard.add(samples.clone())
             override fun close() {}
         }
-        val restarted = Link(monitorStore.read()!!, "", first, monitorStore, {}, {}, loopback, input = mic)
+        val noise = TestNoise()
+        val restarted = Link(monitorStore.read()!!, "", first, monitorStore, {}, {}, loopback, input = mic,
+            noise = WhiteNoise(noise) {})
         restarted.start()
         until { restarted.ready }
         val returning = Link(subStore.read()!!, "", second, subStore, {}, { ended = it }, loopback, output = speaker)
@@ -414,6 +417,13 @@ class PairingTest {
         assertTrue(returning.armAlarm())
         assertTrue(returning.audio.available)
         assertEquals("ok", returning.audio.health)
+        assertEquals(NoiseState(), returning.noiseState)
+        assertTrue(returning.setNoise(NoiseCommand(0, 20, 30)))
+        until { returning.noiseState?.playing == true }
+        assertEquals(20, noise.level)
+        assertTrue(returning.setNoise(NoiseCommand(1, 0, 0)))
+        until { returning.noiseState?.playing == false }
+        assertEquals(0, noise.level)
         assertFalse(mic.forwarding)
         restarted.capture(tone(), SystemClock.elapsedRealtime())
         returning.toggleListening()

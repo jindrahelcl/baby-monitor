@@ -356,6 +356,7 @@ class StandbyActivity : Activity() {
             }
             screen.options.row(if (live.camera == null) R.drawable.ic_video_off else R.drawable.ic_video,
                 "Camera", value, live.videoStatus.startsWith("Sending"))
+            noiseRow(live)
         }
         if (devices.isEmpty() && canPair(live)) {
             screen.options.row(R.drawable.ic_qr_code, "Pair a listener") { live.invite() }
@@ -445,6 +446,7 @@ class StandbyActivity : Activity() {
             }
             screen.options.row(if (watch.armed) R.drawable.ic_shield_check else R.drawable.ic_shield_off,
                 "Connection alarm", state, watch.armed) { alarmSheet(live) }
+            if (live.connected) noiseRow(live)
         }
         if (watch.testing && !watch.ringing) screen.note("Test scheduled. Lock the phone now.")
         if (audio.applying) screen.note("Waiting for sound settings to update…")
@@ -589,6 +591,81 @@ class StandbyActivity : Activity() {
         items.addView(bar, -1, dp(48))
         if (live.audio.controls) option(R.drawable.ic_sliders_horizontal, "Sound settings") {
             if (link === live && live.connected && live.audio.controls) soundSettings(live)
+        }
+    }
+
+    private fun noiseRow(live: Link) {
+        val state = live.noiseState ?: return
+        screen.options.line()
+        screen.options.row(R.drawable.ic_waves, "White noise",
+            if (live.changingNoise) "Updating…" else state.label, state.playing) {
+            if (link === live && !live.changingNoise) live.noiseState?.let { noiseSheet(live, it) }
+        }
+    }
+
+    private fun noiseSheet(live: Link, state: NoiseState) = sheet("White noise") {
+        note("Plays on the bedroom phone. Start low and check that sound alerts still work.")
+        when (state.mode) {
+            "muted" -> note("Turn up media volume on the bedroom phone and try again.", true)
+            "error" -> note("Check the bedroom phone’s speaker and try again.", true)
+        }
+        fun send(volume: Int, minutes: Int) {
+            if (link !== live || !live.setNoise(NoiseCommand(state.revision, volume, minutes)))
+                Toast.makeText(this@StandbyActivity, "Check the latest white noise settings and try again.",
+                    Toast.LENGTH_SHORT).show()
+        }
+        if (state.playing) {
+            option(R.drawable.ic_square, "Stop white noise") { send(0, 0) }
+            items.line()
+        }
+        val label = word("White noise volume · ${state.volume}%", 14, GREY)
+        label.setPadding(0, dp(12), 0, 0)
+        items.addView(label)
+        val bar = SeekBar(this@StandbyActivity).apply {
+            min = 1
+            max = 100
+            progress = state.volume
+            contentDescription = "White noise volume"
+            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(view: SeekBar, progress: Int, user: Boolean) {
+                    label.text = "White noise volume · $progress%"
+                }
+                override fun onStartTrackingTouch(view: SeekBar) {}
+                override fun onStopTrackingTouch(view: SeekBar) {}
+            })
+        }
+        items.addView(bar, -1, dp(48))
+        var minutes = state.minutes
+        note(if (state.playing && state.minutes > 0) "Timer · ${state.left} min left" else "Stop after")
+        val times = LinearLayout(this@StandbyActivity)
+        fun select(value: Int) {
+            minutes = value
+            noiseTimers.forEachIndexed { index, duration ->
+                val chosen = value == duration
+                val button = times.getChildAt(index) as Button
+                button.isSelected = chosen
+                button.setTextColor(if (chosen) INK else WHITE)
+                button.background = GradientDrawable().apply {
+                    cornerRadius = dp(14).toFloat()
+                    setColor(if (chosen) MINT else PANEL)
+                }
+            }
+        }
+        for (duration in noiseTimers) {
+            times.addView(Button(this@StandbyActivity).apply {
+                text = if (duration == 0) "No timer" else "$duration min"
+                isAllCaps = false
+                textSize = 14f
+                typeface = resources.getFont(R.font.dm_bold)
+                setPadding(0, 0, 0, 0)
+                minHeight = dp(48)
+                setOnClickListener { select(duration) }
+            }, LinearLayout.LayoutParams(0, -2, 1f).apply { setMargins(dp(2), 0, dp(2), 0) })
+        }
+        select(minutes)
+        items.addView(times, -1, -2)
+        option(R.drawable.ic_waves, if (state.playing) "Apply changes" else "Start white noise") {
+            send(bar.progress, minutes)
         }
     }
 

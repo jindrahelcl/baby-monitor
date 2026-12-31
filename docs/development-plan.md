@@ -188,6 +188,12 @@ The monitor and Pi keep a stable number for each saved listener. Two audio and v
 
 On phones, start with the two existing pairings. Add a third listener, then disconnect one and connect the new one. Check that the other device stays connected. Try again with one direct Wi-Fi listener and one using the Pi.
 
+### v0.9.4 · White noise
+
+The running monitor owns one speaker and a timer. Playback starts only on an explicit local action or a fresh request from a paired listener. The optional `white1` capability adds a signed operation and confirmed state to the existing connection checks. A revision prevents an old control panel from reversing another user's change. Discard pending operations across reconnects. A connection test or pairing session has no speaker.
+
+Check on phones with the screen locked. Start quietly, adjust volume from a second device and stop locally. Check both quiet and real room sounds with automatic listening enabled. Verify playback through a network switch and timer expiry. Confirm that stopping the monitor silences playback and a fresh session starts with it off.
+
 ## Implementation references
 
 - Android [foreground services](https://developer.android.com/develop/background-work/services/fgs/service-types), [microphone sharing](https://developer.android.com/media/platform/sharing-audio-input) and [power management](https://developer.android.com/training/monitoring-device-state/doze-standby)

@@ -117,13 +117,15 @@ class StandbyService : Service() {
         lastSoundAlert = 0
         nextCheck = 0L
         screenOffProofs = 0
+        val mic = if (microphone) LocalMic(this) else null
         pending = Link(config, ticket, id, store, ::publish, ::finish, transport,
             listenerDefaults = config.role == SUB,
             pairingSession = pairing,
             wifi = if (ticket.isEmpty() && store.read() == config && transport === client)
                 WifiPath.create(this, config, id, store) else null,
             proof = { if (!power.isInteractive) screenOffProofs++ },
-            input = if (microphone) LocalMic(this) else null,
+            input = mic,
+            noise = mic?.let { WhiteNoise(NoiseSpeaker(this, it), ::publish) },
             camera = if (camera) CameraFeed(this) else null,
             supply = if (microphone) BatteryReader(this)::snapshot else null,
             unusedSetup = { scan ->
@@ -179,7 +181,8 @@ class StandbyService : Service() {
                     Build.VERSION.SDK_INT >= 34 -> ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
                     else -> 0
                 }
-                startForeground(NOTICE, note, kind)
+                startForeground(NOTICE, note, if (next.audio.input != null)
+                    kind or ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK else kind)
             } else {
                 startForeground(NOTICE, note)
             }
@@ -193,7 +196,7 @@ class StandbyService : Service() {
             if (link === next && next.config.role == SUB) checkSubscriber()
         } catch (_: RuntimeException) {
             next.camera?.stop()
-            next.audio.close()
+            next.interrupted()
             finish("Could not start. Open the app and check permissions.")
             return START_NOT_STICKY
         }
@@ -365,7 +368,8 @@ class StandbyService : Service() {
         val checks = if (alarm.isNotEmpty()) settings else ""
         val viewers = if (current.config.role == MONITOR) current.subscribers.filter { it.connected }
             .joinToString(" · ") { "Subscriber ${it.slot + 1} · ${it.summary}" } else ""
-        return listOf(alarm, alarmProblem, current.audioStatus, current.videoStatus, current.powerLabel, viewers, current.status, current.routeLabel, checks)
+        val speaker = current.noiseState?.takeIf { it.playing }?.let { "White noise · " + it.label }.orEmpty()
+        return listOf(alarm, alarmProblem, speaker, current.audioStatus, current.videoStatus, current.powerLabel, viewers, current.status, current.routeLabel, checks)
             .filter { it.isNotEmpty() }.joinToString(" · ")
     }
 
